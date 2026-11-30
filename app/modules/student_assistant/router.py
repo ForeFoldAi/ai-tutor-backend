@@ -81,6 +81,13 @@ async def assistant_chat_stream(
                 image_ids=payload.image_ids,
                 voice_mode=payload.voice_mode,
             ):
+                if isinstance(token, str) and token.startswith("\0SOURCES:"):
+                    try:
+                        sources = json.loads(token[len("\0SOURCES:") :])
+                    except ValueError:
+                        sources = []
+                    yield (json.dumps({"type": "sources", "sources": sources}, ensure_ascii=False) + "\n").encode()
+                    continue
                 if isinstance(token, str) and token.startswith("\0STATUS:"):
                     rest = token[len("\0STATUS:") :]
                     if rest == "searching":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import Any
 
@@ -83,12 +84,35 @@ Worked concept (2D food chain):
 {"conceptName":"Food chain","classLevel":"Class 5","subject":"biology","kind":"concept","learningObjective":"Trace energy flow","conceptExplanation":"Energy moves from producers to consumers.","experiment":{"experimentType":"food-chain-simple","title":"Food chain steps","description":"Step through sun→plant→deer→tiger","gradeTier":"primary","subject":"biology","kind":"concept","threeViews":{"realWorld":{"title":"Chain","description":"Living things linked by who eats whom"},"microscopic":{"title":"Energy","description":"Energy packets move along arrows"},"scientific":{"title":"Idea","description":"Producers make food; consumers eat","equation":""}},"sliders":[{"id":"level","label":"Chain step","min":0,"max":3,"step":1,"default":0}],"buttons":[{"id":"animate","label":"Play","action":"animate"},{"id":"reset","label":"Reset","action":"reset"}],"safetyNotes":[],"procedure":[],"hypothesisPrompt":"What happens if plants disappear?"},"guidedExploration":["Move the chain step","Explain each arrow"]}
 ```
 
-Worked experiment (acid–base indicator — virtual only):
-```science-experiment
-{"conceptName":"Acids and bases","classLevel":"Class 7","subject":"chemistry","kind":"experiment","learningObjective":"Read pH with indicator colour","conceptExplanation":"Indicators change colour with pH.","experiment":{"experimentType":"acid-base-indicator-lab","title":"Virtual pH beaker","description":"Slide pH and watch colour","gradeTier":"middle","subject":"chemistry","kind":"experiment","aim":"See how indicators show acid/base","apparatus":["Virtual beaker","Virtual indicator"],"safetyLevel":"caution","threeViews":{"realWorld":{"title":"Beaker","description":"Colour of the liquid"},"microscopic":{"title":"Ions","description":"More H+ means lower pH"},"scientific":{"title":"Rule","description":"Acid pH<7, base pH>7","equation":"pH = -log[H+]"}},"sliders":[{"id":"ph","label":"pH","min":0,"max":14,"step":0.5,"default":7}],"buttons":[{"id":"animate","label":"Play","action":"animate"},{"id":"reset","label":"Reset","action":"reset"}],"safetyNotes":["Virtual chemicals only — never taste unknowns."],"procedure":["In this simulation, move the pH slider from 2 to 12.","In this simulation, pause at pH 7 and note the colour."],"hypothesisPrompt":"What colour do you expect for a strong acid?"},"guidedExploration":["Find the neutral colour","Compare acid vs base"]}
-```
 
 Always include sliders AND threeViews. Use ▶ Play via animate button."""
+
+
+# "explicit" (default): a lab panel only when the student asks to see / try / simulate
+# something. Live testing showed the same lab on almost every science answer (and ~8k
+# characters of lab spec in every prompt, crowding out the textbook). "auto" = old behaviour.
+_LAB_MODE = os.environ.get("SCIENCE_LAB_MODE", "explicit").strip().lower()
+
+_WANTS_LAB_RE = re.compile(
+    r"\b("
+    r"show\s+me|let\s+me\s+see|can\s+i\s+see|visuali[sz]e|animation|animate|simulat\w*|"
+    r"try\s+it|play\s+with|lab|activity|experiment|demonstrat\w*|hands[\s-]?on|interactive|"
+    r"model\s+of|diagram|how\s+does\s+(?:it|this|that|a|an|the)?\s*\w+\s+work"
+    r")\b",
+    re.I,
+)
+
+
+def wants_science_lab(query: str) -> bool:
+    """The student asked to see, try or simulate something — or is working a numeric problem,
+    where sliders over the same quantities genuinely help."""
+    q = query or ""
+    if _WANTS_LAB_RE.search(q):
+        return True
+    if re.search(r"\b(calculate|compute|work\s+out|find\s+the)\b", q, re.I) and re.search(r"\d", q):
+        return True
+    # A numeric problem ("block 40 N, areas 200 and 100") — sliders over those quantities help.
+    return len(re.findall(r"\d+(?:\.\d+)?", q)) >= 2
 
 
 def should_use_interactive_science_experiment(
@@ -135,6 +159,8 @@ def should_use_interactive_science_experiment(
 
     if _EXPLICIT_EXPERIMENT_RE.search(query):
         return True
+    if _LAB_MODE != "auto":
+        return wants_science_lab(query)
 
     from app.services.science_experiment.experiment_catalog import match_science_experiment
     from app.services.science_experiment.topic_ontology import pick_ontology_topic
@@ -219,11 +245,23 @@ def finalize_science_answer(
         experiment = existing_experiment
     if not _is_science_subject(subject_name):
         return clean, experiment
+    if experiment is None and _LAB_MODE != "auto" and not wants_science_lab(query):
+        # Not asked for: no catalog panel and no extra (rate-limited) LLM pass to build one.
+        return clean, None
     if not allow_fallback and experiment is None:
         return clean, None
 
     text = match_text(clean, query)
     catalog = build_fallback_science_experiment(text, class_level) if allow_fallback else None
+    # The question names its own topic ("particles in solids, liquids and gases"): that lab
+    # wins over the model's pick, which followed a side word in its answer ("forces of attraction").
+    if allow_fallback:
+        asked = build_fallback_science_experiment(query, class_level)
+        asked_type = str((asked.get("experiment") or {}).get("experimentType") or "")
+        if asked_type and asked_type not in _GENERIC_TYPES and asked_type != "concept-explorer":
+            if experiment is not None and (experiment.get("experiment") or {}).get("experimentType") != asked_type:
+                experiment = None
+            catalog = asked
     if experiment is not None and catalog is not None:
         experiment = merge_catalog_experiment(experiment, catalog)
 
@@ -245,7 +283,25 @@ def finalize_science_answer(
             grounded = query_catalog
     if grounded is None:
         return clean, None
-    return clean, _lint_procedure_safety(grounded)
+    return clean, _lint_procedure_safety(_tune_defaults(grounded, query))
+
+
+def _tune_defaults(lesson: dict[str, Any], query: str) -> dict[str, Any]:
+    """Open the lab on the setup the student asked about (a lens question starts on the lens)."""
+    exp = lesson.get("experiment") if isinstance(lesson, dict) else None
+    if not isinstance(exp, dict) or exp.get("experimentType") != "light-optics-bench":
+        return lesson
+    q = (query or "").lower()
+    if re.search(r"\blens(es)?\b|convex|focal|magnif", q):
+        setup = 2
+    elif re.search(r"refract|bend|glass|water|spoon|prism", q):
+        setup = 1
+    else:
+        setup = 0
+    for s in exp.get("sliders") or []:
+        if isinstance(s, dict) and s.get("id") == "setup":
+            s["default"] = setup
+    return lesson
 
 
 def extract_science_experiment_from_answer(answer: str) -> tuple[str, dict[str, Any] | None]:

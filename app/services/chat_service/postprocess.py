@@ -22,6 +22,12 @@ from app.services.llm_client import strip_emojis
 
 logger = logging.getLogger(__name__)
 
+# The shrink / expand passes are a second LLM call AFTER the student has already read (or
+# heard) the streamed answer: the text visibly swaps, voice speaks the stale version, and
+# the extra call spends the same rate-limited quota as the next student's answer.
+# Length is steered by the prompt instead. Set CHAT_POST_REWRITE=true to bring them back.
+_POST_REWRITE = os.environ.get("CHAT_POST_REWRITE", "false").lower() in ("1", "true", "yes")
+
 
 _DIRECT_ANSWER_MAX_WORDS = 100
 
@@ -247,7 +253,7 @@ async def _shrink_overlong_direct_answer(
     query: str,
 ) -> str:
     """One retry when the model ignores direct-answer length / format rules."""
-    if not _direct_answer_needs_shrink(answer):
+    if not _POST_REWRITE or not _direct_answer_needs_shrink(answer):
         return answer
     logger.info(
         "Direct answer too long or structured (%d words); shrinking for query=%r",
@@ -287,6 +293,9 @@ async def _expand_short_answer(
 ) -> str:
     """One retry when the model stops too early despite length instructions."""
     from app.services.section_heading import HeadingScope
+
+    if not _POST_REWRITE:
+        return answer
 
     if isinstance(heading_scope, HeadingScope) and heading_scope.is_main_section:
         return answer

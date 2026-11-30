@@ -13,6 +13,62 @@ from app.services import llm_client
 logger = logging.getLogger(__name__)
 
 _STREAM_ATTEMPTS = int(os.environ.get("LLM_STREAM_ATTEMPTS", "2"))
+# Whole prompt (system + history + chapter context), in characters (~4 chars per token).
+# Groq rejects oversize requests with 413 for this plan's per-request token limit, and the
+# turn then fell through to the backup provider (which may have no credit) -> "Sorry, I
+# couldn't finish". Trim the chapter excerpts instead so the request always fits.
+_PROMPT_CHAR_BUDGET = int(os.environ.get("LLM_PROMPT_CHAR_BUDGET", "18000"))
+_CONTEXT_MARKERS = ("CHAPTER CONTEXT", "LEARNING MATERIAL", "TEXTBOOK EXCERPTS")
+
+
+def fit_prompt_budget(messages: list[dict[str, Any]], budget: int | None = None) -> list[dict[str, Any]]:
+    """Shrink the textbook excerpts (never the question or the instructions) to fit *budget*."""
+    budget = _PROMPT_CHAR_BUDGET if budget is None else budget
+    if budget <= 0:
+        return messages
+    total = sum(len(str(m.get("content") or "")) for m in messages)
+    if total <= budget:
+        return messages
+    out = [dict(m) for m in messages]
+    over = total - budget
+    # Biggest message that carries chapter excerpts first (usually the last user turn).
+    order = sorted(range(len(out)), key=lambda i: -len(str(out[i].get("content") or "")))
+    for i in order:
+        if over <= 0:
+            break
+        content = str(out[i].get("content") or "")
+        if out[i].get("role") != "user" or not isinstance(out[i].get("content"), str):
+            continue
+        # Only the excerpt block that opens the message ("CHAPTER CONTEXT ...:\n") — the
+        # system prompt also *mentions* these words in its rules and must never be cut.
+        heads = [content.find(mk) for mk in _CONTEXT_MARKERS if content.find(mk) != -1 and content.find(mk) < 200]
+        tail_at = content.find("STUDENT'S QUESTION")
+        if heads:
+            start = min(heads)
+        elif tail_at > 0:
+            start = 0  # scope notes + excerpts with no header, best-ranked first: keep the top
+        else:
+            continue
+        if tail_at < start:
+            tail_at = len(content)
+        excerpt = content[start:tail_at]
+        keep = max(1200, len(excerpt) - over)
+        if keep >= len(excerpt):
+            continue
+        cut = excerpt[:keep]
+        end = max(cut.rfind("\n\n"), cut.rfind(". "))
+        if end > keep // 2:
+            cut = cut[: end + 1]
+        trimmed = cut.rstrip() + "\n[...more of the chapter omitted...]\n\n"
+        out[i]["content"] = content[:start] + trimmed + content[tail_at:]
+        over -= len(excerpt) - len(trimmed)
+    if over > 0:
+        # Still too big (huge history): drop the oldest middle turns, keep system + latest.
+        while over > 0 and len(out) > 2 and out[1].get("role") != "system":
+            dropped = out.pop(1)
+            over -= len(str(dropped.get("content") or ""))
+    logger.info("[PROMPT] trimmed %d -> %d chars to fit budget %d", total, sum(len(str(m.get("content") or "")) for m in out), budget)
+    return out
 _STREAM_RETRY_DELAY_SEC = float(os.environ.get("LLM_STREAM_RETRY_DELAY_SEC", "0.6"))
 
 
@@ -36,7 +92,7 @@ async def _call_mistral_async(
     for attempt in range(1, attempts + 1):
         try:
             text = await llm_client.complete(
-                messages, feature=feature, max_tokens=max_tokens, empty_fallback=""
+                fit_prompt_budget(messages), feature=feature, max_tokens=max_tokens, empty_fallback=""
             )
         except FileNotFoundError:
             raise
@@ -76,7 +132,7 @@ async def _stream_mistral_async(
         produced = False
         try:
             async for token in llm_client.stream(
-                messages, feature=feature, max_tokens=max_tokens, temperature=temperature
+                fit_prompt_budget(messages), feature=feature, max_tokens=max_tokens, temperature=temperature
             ):
                 if token:
                     produced = True

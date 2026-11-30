@@ -882,9 +882,25 @@ def _payload_row(
 
     from app.services.image_service.pdf_figure_context import _CAPTION_FIG_PREFIX_RE
 
+    from app.services.image_service.caption_search import better_caption
+
     effective_caption = resolve_display_caption(im, subtopic=subtopic)
     if getattr(im, "figure_number", None):
         effective_caption = _CAPTION_FIG_PREFIX_RE.sub("", effective_caption).strip(" .:;-")
+        # A one-word label ("Chhatrapati") or a cut-off neighbouring sentence loses to the
+        # figure's own printed caption ("Chhatrapati Shivaji's Kingdom").
+        effective_caption = better_caption(
+            effective_caption, getattr(im, "caption", None), getattr(im, "figure_number", None)
+        )
+    from app.services.image_service.caption_search import caption_looks_broken, tidy_caption
+
+    effective_caption = tidy_caption(effective_caption) or effective_caption
+    chapter_title = getattr(im, "chapter_title", None) or getattr(getattr(im, "upload", None), "chapter", None)
+    hide_title = False
+    if not getattr(im, "figure_number", None) and caption_looks_broken(effective_caption, chapter_title):
+        # No printed caption to fall back on: show the picture with its page, not OCR junk.
+        effective_caption = ""
+        hide_title = caption_looks_broken(getattr(im, "title", None), chapter_title)
     row = {
         "url": f"/auth/catalog/textbook-images/{im.textbook_upload_id}/{im.file_name}",
         "caption": effective_caption,
@@ -898,7 +914,7 @@ def _payload_row(
         row["clip_similarity"] = round(clip_similarity, 4)
     if getattr(im, "concept_tags", None):
         row["concept_tags"] = [t for t in im.concept_tags.split("|") if t]
-    if getattr(im, "title", None):
+    if getattr(im, "title", None) and not hide_title:
         row["title"] = im.title
     if getattr(im, "figure_number", None):
         row["figure_number"] = im.figure_number
@@ -1784,6 +1800,8 @@ def debug_rank_figures(
         images = _list_images(db, list(uploads.keys()))
         if not images:
             return []
+        # Read after the session closes: attach uploads now (lazy load would raise Detached).
+        _attach_upload_refs(images, uploads)
 
     visible = [
         im for im in images

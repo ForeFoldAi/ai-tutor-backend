@@ -172,6 +172,10 @@ def test_generic_diagram_request_uses_chapter_figures(monkeypatch):
 
     rows = [{"figure_number": None, "page": 1, "caption": "Probe and ponder"}]
     monkeypatch.setattr(tir, "chapter_figures_for_generic_request", lambda *a, **k: rows)
+    # Caption search runs first; with no semantic hit the keyword lookup is the fallback.
+    import app.services.image_service.caption_search as cs
+
+    monkeypatch.setattr(cs, "search_chapter_figures", lambda *a, **k: [])
     msgs = [{"role": "system", "content": "base"}]
     nums, got = asyncio.run(
         qa._resolve_figure_request(
@@ -179,7 +183,7 @@ def test_generic_diagram_request_uses_chapter_figures(monkeypatch):
         )
     )
     assert got == rows and nums == []
-    assert "ALREADY DISPLAYED" in msgs[0]["content"]
+    assert "showing these with your reply" in msgs[0]["content"]
     assert "Never say you cannot show" in msgs[0]["content"]
 
 

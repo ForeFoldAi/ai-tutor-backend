@@ -55,6 +55,99 @@ class _PhraseDropper:
         return out
 
 
+# A generic closing check-in ("Does that make sense?", "Does that idea feel clear to you?",
+# "Got it?") — prompts ask the model not to, but it keeps doing it; voice repeats it each turn.
+_STOCK_CHECKIN_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:does|did|is|do)\s+(?:that|this|it|everything|all\s+that)\b[^?]{0,70}?"
+    r"\b(?:make\s+sense|help|click|clear|easy|okay|ok|feel\s+(?:clear|easy|okay|ok))\b[^?]{0,25}"
+    r"|got\s+it|okay|ok|right|make\s+sense|clear|sound\s+good"
+    r")\s*\??\s*$",
+    re.I,
+)
+
+
+class _StockCheckinTail:
+    """Hold back the reply's last sentence; drop it at the end if it is a stock check-in."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def feed(self, token: str) -> str:
+        self._buf += token
+        # Emit through the last sentence end that is followed by more text.
+        m = None
+        for m in re.finditer(r"[.!?…](?:[\"'”’)\]]*)\s+", self._buf):
+            pass
+        if m is None:
+            return ""
+        out, self._buf = self._buf[: m.end()], self._buf[m.end():]
+        return out
+
+    def flush(self) -> str:
+        tail, self._buf = self._buf, ""
+        last = tail.strip().splitlines()[-1] if tail.strip() else ""
+        if last and len(last) <= 110 and _STOCK_CHECKIN_RE.match(last):
+            kept = tail.rstrip()[: len(tail.rstrip()) - len(last)]
+            return kept.rstrip() + ("\n" if kept.strip() else "")
+        return tail
+
+
+async def _llm_retrieval_query(query: str, history: list[dict] | None, chapter: str, current: str) -> str:
+    """Standalone search query for a context-dependent follow-up; *current* otherwise."""
+    from app.services.chapter_scope import is_gap_check_query
+    from app.services.query_rewrite import rewrite_followup
+    from app.services.voice_chapter_vocab import is_chapter_overview_request
+
+    if is_chapter_overview_request(query) or is_gap_check_query(query):
+        return current
+    try:
+        better = await rewrite_followup(query, history, chapter)
+    except Exception:
+        return current
+    return better or current
+
+
+_SOURCE_FILLER = frozenset("a an the to of in on at by for and or with from".split())
+
+
+def sources_from_docs(docs: list, limit: int = 4) -> list[dict]:
+    """Distinct textbook sections / pages behind an answer (best-ranked first)."""
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for d in docs or []:
+        meta = getattr(d, "metadata", None) or {}
+        num = str(meta.get("section_number") or "").strip()
+        title = str(meta.get("section_title") or "").strip()
+        try:
+            page = int(meta.get("page")) + 1 if meta.get("page") not in (None, "") else None
+        except (TypeError, ValueError):
+            page = None
+        title = "".join(ch for ch in title if ch.isprintable()).strip()
+        title = re.sub(r"^(.{3,}?)\s+\1$", r"\1", title, flags=re.I)  # "Figure it Out Figure it Out"
+        head = (getattr(d, "page_content", "") or "")[:80].lower()
+        if re.search(r"\b(snapshots|summary|key points|let us recapitulate)\b", head):
+            # End-of-chapter recap sits after the last section, so it inherits that
+            # section's label (e.g. "5.6 Floating and Sinking") — name it for what it is.
+            num, title = "", "Chapter summary"
+        elif _EXERCISE_CHUNK_RE.search(getattr(d, "page_content", "") or ""):
+            num, title = "", "Chapter exercises"
+        letters = sum(ch.isalpha() for ch in title)
+        if title and (
+            len(title) < 4
+            or letters < len(title) * 0.5  # a formula line ("1 + 3 + 5 + 7 + 9 = 25"), not a heading
+            or not any(w.lower() not in _SOURCE_FILLER for w in title.split())
+        ):
+            title, num = "", ""  # extraction noise like "5.10 to" (a figure range, not a section)
+        key = (num, title.lower()) if (num or title) else ("page", page)
+        if key in seen or (not num and not title and page is None):
+            continue
+        seen.add(key)
+        out.append({"section_number": num or None, "section_title": title[:120] or None, "page": page})
+        if len(out) >= limit:
+            break
+    return out
+
 def _first_sentences(text: str, n: int) -> str:
     return " ".join(_SENTENCE_SPLIT_RE.split(text.strip())[:n])
 
@@ -407,6 +500,14 @@ def _section_instruction_with_figures(
     return f"{base}\n\n{hint}".strip() if base else hint
 
 
+_EXERCISE_CHUNK_RE = re.compile(
+    r"\b(true or false|state whether|fill in the blanks?|match the (?:following|columns?)|"
+    r"tick (?:the )?(?:correct|right)|choose the correct|let us enhance our learning|"
+    r"exercises?\s*$|keep the curiosity alive)\b",
+    re.I | re.M,
+)
+
+
 def _best_chunk_fallback(query: str, docs: list) -> str:
     from app.services.query_match import document_page, keyword_match_score
 
@@ -414,6 +515,10 @@ def _best_chunk_fallback(query: str, docs: list) -> str:
     for d in docs:
         text = (d.page_content or "").strip()
         if not text:
+            continue
+        # End-of-chapter exercises ("True or False: friction increases speed") read as
+        # wrong facts when quoted as "what your textbook says".
+        if _EXERCISE_CHUNK_RE.search(text):
             continue
         score = keyword_match_score(query, text)
         pg = document_page(d)
@@ -487,9 +592,9 @@ def _no_excerpt_guidance(chapter: str, chapter_names: list[str] | None) -> str:
     )
 
 
-def _shown_figures_prompt_block(rows: list[dict]) -> str:
+def _shown_figures_prompt_block(rows: list[dict], *, kind: str | None = None) -> str:
     """Tell the model which textbook pictures are already on screen (numbered or not)."""
-    lines = ["STUDENT ASKED TO SEE A TEXTBOOK PICTURE. These are ALREADY DISPLAYED on their screen:"]
+    lines = ["STUDENT ASKED TO SEE A TEXTBOOK PICTURE. The app is showing these with your reply:"]
     for f in rows:
         num = str(f.get("figure_number") or "").strip()
         cap = (f.get("caption") or "").strip()
@@ -501,10 +606,21 @@ def _shown_figures_prompt_block(rows: list[dict]) -> str:
         if about:
             detail += f". What it shows: {about[:240]}"
         lines.append(detail)
+    if kind == "map" and not any(
+        "map" in f"{f.get('caption', '')} {f.get('visual_description', '')} {f.get('title', '')}".lower()
+        or "kingdom" in str(f.get("caption", "")).lower()
+        or "empire" in str(f.get("caption", "")).lower()
+        for f in rows
+    ):
+        lines.append(
+            "None of these is a map: say plainly in one line that this chapter has no such map, "
+            "then describe the closest picture above."
+        )
     lines.append(
-        "Say the pictures are on their screen, then briefly explain what the first one shows using "
-        "only the details above and the chapter context. Never say you cannot show, display, find "
-        "or pull up images, and never ask them to look in their book instead."
+        "Introduce the first picture naturally by its figure number and what it shows (e.g. "
+        "\"Here's Fig. 3.9, a map of Shivaji's kingdom.\") — don't say \"it is displayed on your "
+        "screen\". Explain it using only the details above and the chapter context. Never say "
+        "you cannot show, display or find images, and never send them to look in their book."
     )
     return "\n".join(lines)
 
@@ -534,22 +650,31 @@ async def _resolve_figure_request(
         hints |= _image_hint_terms(_last_assistant_text(conversation_history))
     if not (_is_image_request(query) or refers_back):
         return asked_figs, []
-    try:
-        from app.services.image_service.textbook_image_retrieval import (
-            chapter_figures_for_generic_request,
-        )
+    from app.services.image_service.caption_search import requested_kind, search_chapter_figures
 
-        generic = await asyncio.to_thread(
-            chapter_figures_for_generic_request,
-            chapter_ids,
-            hints,
-            max_n=1 if refers_back else 3,
-        )
-    except Exception as exc:
-        logger.warning("generic figure lookup failed: %s", exc)
-        return asked_figs, []
+    kind = None if refers_back else requested_kind(query)
+    generic: list[dict] = []
+    if not refers_back:
+        # Meaning of the request vs. every figure caption in the chapter ("map of the
+        # Maratha empire" -> Fig. 3.9 "Chhatrapati Shivaji's Kingdom"), not just keywords.
+        generic = await asyncio.to_thread(search_chapter_figures, query, chapter_ids, explicit=True, limit=3)
+    if not generic:
+        try:
+            from app.services.image_service.textbook_image_retrieval import (
+                chapter_figures_for_generic_request,
+            )
+
+            generic = await asyncio.to_thread(
+                chapter_figures_for_generic_request,
+                chapter_ids,
+                hints,
+                max_n=1 if refers_back else 3,
+            )
+        except Exception as exc:
+            logger.warning("generic figure lookup failed: %s", exc)
+            return asked_figs, []
     if generic:
-        block = _shown_figures_prompt_block(generic)
+        block = _shown_figures_prompt_block(generic, kind=kind)
         if block and messages and messages[0].get("role") == "system":
             messages[0]["content"] = messages[0]["content"] + "\n\n" + block
     return asked_figs, generic
@@ -629,6 +754,8 @@ async def chapter_aware_qa(
     )
     _apply_agent_mode(conv, agent_mode)
     retrieval_query = conv.retrieval_query or query
+    if not skip_retrieval:
+        retrieval_query = await _llm_retrieval_query(query, recent_hist, chapter, retrieval_query)
 
     image_block = ""
     math_override = ""
@@ -1321,6 +1448,8 @@ async def chapter_aware_qa_stream(
     )
     _apply_agent_mode(conv, agent_mode)
     retrieval_query = conv.retrieval_query or query
+    if not skip_retrieval:
+        retrieval_query = await _llm_retrieval_query(query, recent_hist, chapter, retrieval_query)
     from app.services.chat_service.turn_rules import wants_new_content
 
     # "Teach me something new" has no topic words of its own — search the chapter itself.
@@ -1633,6 +1762,10 @@ async def chapter_aware_qa_stream(
         overview_parts = (int(overview_info["part"]), int(overview_info["parts"]))
     if skip_retrieval:
         context = (quiz_state or {}).get("context", "") if quiz_feedback_block else ""
+    if voice_metadata_out is not None and not skip_retrieval and not prefer_image_over_rag:
+        # Where in the book the answer came from, for the "From your textbook" chip.
+        voice_metadata_out["sources"] = sources_from_docs(docs)
+        voice_metadata_out["grounded"] = bool(docs)
     if toc_block:
         context = f"{toc_block}\n\n{context}".strip() if context else toc_block
     logger.info(
@@ -2073,7 +2206,9 @@ async def chapter_aware_qa_stream(
             yield ""
         # Related-but-off-chapter: the label is spoken verbatim; models kept dropping it, and
         # when told it was already said they often said it again, so their opening is held back.
-        bridging = (coverage_guidance or "").startswith("CHAPTER COVERAGE: RELATED") and bool(messages)
+        # Only for "related, NOT IN CHAPTER" — "RELATED MATH PRACTICE" is the chapter's own method
+        # applied to new numbers, and must not open with "This isn't in your chapter".
+        bridging = (coverage_guidance or "").startswith("CHAPTER COVERAGE: RELATED, NOT IN CHAPTER") and bool(messages)
         if bridging:
             messages[0]["content"] += (
                 f'\n\nThe reply already begins with "{BRIDGE_LEAD}" — continue right after it with the '
@@ -2083,6 +2218,7 @@ async def chapter_aware_qa_stream(
         # the student must not hear "This isn't in your chapter…" followed by an error line.
         lead_pending = bridging
         repeat_drop = _PhraseDropper(_BRIDGE_REPEAT_RE) if bridging else None
+        checkin_tail = _StockCheckinTail()
         from app.services.chat_service.turn_rules import requested_count
 
         count = requested_count(query)
@@ -2106,6 +2242,9 @@ async def chapter_aware_qa_stream(
                 token = repeat_drop.feed(token)
                 if not token:
                     continue
+            token = checkin_tail.feed(token)
+            if not token:
+                continue
             if lead_pending:
                 token, lead_pending = BRIDGE_LEAD + " " + token, False
             full_answer.append(token)
@@ -2120,6 +2259,7 @@ async def chapter_aware_qa_stream(
                 tail = repeat_drop.feed(tail)
         if repeat_drop is not None:
             tail += repeat_drop.flush()
+        tail = checkin_tail.feed(tail) + checkin_tail.flush()
         if tail.strip():
             if lead_pending:
                 tail, lead_pending = BRIDGE_LEAD + " " + tail, False
@@ -2137,7 +2277,16 @@ async def chapter_aware_qa_stream(
             voice_metadata_out["overview_parts"] = overview_parts[1]
         # Empty LLM stream → textbook snippet so the UI never shows a blank bubble.
         if not llm_ok:
+            if voice_metadata_out is not None:
+                voice_metadata_out["llm_failed"] = True
             fb = VOICE_RETRY_LINE if voice_mode else CHAT_LLM_BUSY
+            # The model is busy / failed, but we already found the textbook passage: give the
+            # student the book's own words instead of only "try again".
+            book = _best_chunk_fallback(effective_query, docs) if docs and not skip_retrieval else ""
+            if book and book != ANSWER_NOT_IN_CHAPTER:
+                fb = book + (
+                    " I'm a little slow right now, so ask again in a moment for a fuller explanation."
+                )
             if fb.strip():
                 answer_text = fb
                 yield fb
@@ -2349,6 +2498,16 @@ async def chapter_aware_qa_stream(
         yield fb
     except Exception as exc:
         logger.error("Mistral stream failed: %s: %s", type(exc).__name__, exc)
+        if voice_metadata_out is not None:
+            voice_metadata_out["llm_failed"] = True
+        if not voice_mode and docs:
+            # Every provider failed, but the textbook passage is already in hand: show it.
+            book = _best_chunk_fallback(effective_query, docs)
+            if book and book != ANSWER_NOT_IN_CHAPTER:
+                if emit_related_images:
+                    await emit_related_images(requested_figs or [])
+                yield book + " I'm a little slow right now, so ask again in a moment for a fuller explanation."
+                return
         if voice_mode:
             # A raw textbook chunk read aloud is worse than asking again.
             if emit_related_images:

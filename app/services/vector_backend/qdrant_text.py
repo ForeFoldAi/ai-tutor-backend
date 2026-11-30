@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -38,7 +39,16 @@ def _embed_query(query: str) -> list[float] | None:
     model = _get_embedding_model()
     if model is None:
         return None
+    # BGE v1.5's retrieval instruction. Measured on our CBSE books (16 on/off-topic probes,
+    # 2026-11-29) it lowered all scores by ~0.04 without separating topics better, so it is
+    # off by default; BGE_QUERY_INSTRUCTION=true turns it on (re-tune RETRIEVAL_MIN_TOP_SCORE).
+    if _BGE_QUERY_INSTRUCTION and (query or "").strip():
+        query = _BGE_QUERY_PREFIX + query.strip()
     return model.embed_query(query)
+
+
+_BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+_BGE_QUERY_INSTRUCTION = os.environ.get("BGE_QUERY_INSTRUCTION", "false").lower() in ("1", "true", "yes")
 
 
 def add_documents(

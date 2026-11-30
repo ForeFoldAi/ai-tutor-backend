@@ -143,6 +143,9 @@ class TutorChatMessageIn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(max_length=20000)
     created_at: str | None = None
+    # Rich answer parts (textbook figures, math/science panels, sources, Continue button).
+    # Stored as-is so a resumed chat looks like it did live; capped in storage.
+    extras: dict | None = None
 
 
 class TutorChatPutRequest(BaseModel):
@@ -151,6 +154,11 @@ class TutorChatPutRequest(BaseModel):
     thread_id: str | None = Field(default=None, max_length=80)
     active_thread_id: str | None = Field(default=None, max_length=80)
     new_thread: bool = False
+    # Remove one thread for good (the chat list's delete button).
+    delete_thread_id: str | None = Field(default=None, max_length=80)
+    # Rename one thread (defaults to the first question otherwise).
+    rename_thread_id: str | None = Field(default=None, max_length=80)
+    rename_title: str | None = Field(default=None, max_length=80)
 
 
 class TutorChatMessageOut(BaseModel):
@@ -158,6 +166,7 @@ class TutorChatMessageOut(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     created_at: str | None = None
+    extras: dict | None = None
 
 
 class TutorChatThreadOut(BaseModel):

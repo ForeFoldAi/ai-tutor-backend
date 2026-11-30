@@ -34,6 +34,20 @@ _PROVIDERS: dict[str, dict[str, str]] = {
         "model": _env_first("MISTRAL_MODEL", default="mistral-small-latest"),
         "fast_model": _env_first("MISTRAL_MODEL", default="mistral-small-latest"),
     },
+    # NVIDIA NIM hosted endpoint (OpenAI-compatible). Nemotron 3 Ultra is 550B total / 55B active.
+    "nvidia": {
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "key_env": "NVIDIA_API_KEY",
+        "model": os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+        "fast_model": os.environ.get("NVIDIA_FAST_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+    },
+    # OpenRouter (OpenAI-compatible) hosts Nemotron 3 Ultra too. Used when the key is an OpenRouter key.
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "key_env": "OPENROUTER_API_KEY",
+        "model": os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+        "fast_model": os.environ.get("OPENROUTER_FAST_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+    },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "key_env": "GEMINI_API_KEY",
@@ -50,6 +64,18 @@ def model_extra_params(model: str) -> dict[str, str]:
         return {"reasoning_effort": os.environ.get("LLM_QWEN_REASONING", "none")}
     if "gpt-oss" in m:
         return {"reasoning_effort": os.environ.get("LLM_GPT_OSS_REASONING", "low")}
+    return {}
+
+
+def model_chat_template_params(model: str) -> dict:
+    """Nemotron 3 thinks by default on NIM; reasoning tokens delay the first spoken word.
+
+    Off unless LLM_NEMOTRON_THINKING=1. Sent as chat_template_kwargs, not reasoning_effort.
+    """
+    m = (model or "").lower()
+    if "nemotron" in m:
+        on = os.environ.get("LLM_NEMOTRON_THINKING", "0").strip().lower() in ("1", "true", "yes")
+        return {"chat_template_kwargs": {"enable_thinking": on}}
     return {}
 
 
@@ -84,7 +110,7 @@ def _pick_provider() -> str:
     if explicit in _PROVIDERS and _provider_key(explicit):
         return explicit
     if explicit in _PROVIDERS:  # chosen provider has no key yet -> use one that does
-        return next((n for n in ("mistral", "groq", "gemini") if _provider_key(n)), explicit)
+        return next((n for n in ("mistral", "groq", "gemini", "nvidia") if _provider_key(n)), explicit)
     # Auto: prefer Groq when a key exists, otherwise legacy Mistral behaviour.
     return "groq" if _provider_key("groq") else "mistral"
 
@@ -95,7 +121,7 @@ LLM_FALLBACK_PROVIDER = (os.environ.get("LLM_SECONDARY_PROVIDER") or os.environ.
 if LLM_FALLBACK_PROVIDER not in _PROVIDERS or LLM_FALLBACK_PROVIDER == LLM_PROVIDER or not _provider_key(LLM_FALLBACK_PROVIDER):
     # Auto fallback: first other provider that has a key configured.
     LLM_FALLBACK_PROVIDER = next(
-        (n for n in ("mistral", "groq", "gemini") if n != LLM_PROVIDER and _provider_key(n)), ""
+        (n for n in ("mistral", "groq", "gemini", "nvidia") if n != LLM_PROVIDER and _provider_key(n)), ""
     )
 
 LLM_BASE_URL = _env_first("LLM_BASE_URL", default=_prov["base_url"]).rstrip("/")

@@ -42,7 +42,10 @@ _MIN_SUBTOPIC_IMAGE_SCORE = 25.0
 _RELATIVE_KEEP = float(os.environ.get("RETRIEVAL_RELATIVE_KEEP", "0.50"))
 # BGE gives unrelated text a fairly high cosine; tune from the "[RAG] ... scores=" log
 # lines (e.g. off-chapter benchmark questions) before raising this.
-_WEAK_TOP_FLOOR = float(os.environ.get("RETRIEVAL_MIN_TOP_SCORE", "0.28"))
+# 0.28 let every off-topic question through (e.g. "who won the cricket world cup" in a Light
+# chapter tops out at 0.43). Probes across English/Science/Maths/History chapters: on-topic
+# top hits 0.67–0.83, off-topic 0.40–0.58 -> 0.50 keeps every on-topic ask.
+_WEAK_TOP_FLOOR = float(os.environ.get("RETRIEVAL_MIN_TOP_SCORE", "0.50"))
 _BROAD_CONTEXT_CHAR_BUDGET = 11000
 
 _BROAD_ASK_RE = re.compile(
@@ -170,6 +173,35 @@ def _catalog_for_heading_scope(
     return base
 
 
+_BRIDGE_HEADING_RE = re.compile(r"^\W*(?:#\s*)?looking\s+back\s+and\s+forward", re.I)
+
+
+def _chunk_page(d: Any) -> int:
+    try:
+        return int((getattr(d, "metadata", None) or {}).get("page") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _drop_next_chapter_bridge(query: str, chapter_chunks: list[Any], semantic: list[Any]) -> tuple[list[Any], list[Any]]:
+    starts = [_chunk_page(d) for d in chapter_chunks if _BRIDGE_HEADING_RE.match((d.page_content or "").lstrip())]
+    if not starts:
+        return chapter_chunks, semantic
+    first = min(starts)
+
+    def is_bridge(d: Any) -> bool:
+        return _chunk_page(d) >= first
+
+    from app.services.hybrid_retrieval import tokenize
+
+    main_words = set().union(*(set(tokenize(d.page_content)) for d in chapter_chunks if not is_bridge(d)))
+    bridge_words = set().union(*(set(tokenize(d.page_content)) for d in chapter_chunks if is_bridge(d)))
+    asks_bridge = bool(set(tokenize(query)) & (bridge_words - main_words))
+    if asks_bridge:
+        return chapter_chunks, semantic
+    return [d for d in chapter_chunks if not is_bridge(d)], [d for d in semantic if not is_bridge(d)]
+
+
 def retrieve_for_tutor_query(
     query: str,
     *,
@@ -198,7 +230,10 @@ def retrieve_for_tutor_query(
     )
     semantic = filter_weak_semantic_hits(semantic)
 
+    from app.services.hybrid_retrieval import hybrid_rank, rerank
+
     if not chapter_ids:
+        semantic = rerank(query, semantic)
         scope = resolve_heading_scope(query, semantic)
         if breadth in ("broad", "chapter") and scope.kind == "subsection":
             scope = HeadingScope(kind="general")
@@ -221,6 +256,18 @@ def retrieve_for_tutor_query(
     )
     if chapter_chunks:
         enrich_chunks_with_section_metadata(chapter_chunks)
+        # End-of-chapter bridge ("Looking back and forward…" previewing the next chapter) is in
+        # the chapter PDF but is not this chapter's content: keep it out unless the question
+        # uses words that only that bridge section has (e.g. "Paika").
+        chapter_chunks, semantic = _drop_next_chapter_bridge(query, chapter_chunks, semantic)
+    # Keyword + dense, fused and reranked: exact textbook terms no longer fall through.
+    semantic = hybrid_rank(
+        query,
+        semantic,
+        chapter_chunks,
+        cache_key=f"{collection_name}|{','.join(sorted(str(c) for c in chapter_ids))}",
+        limit=wide_k,
+    )
     catalog = _catalog_for_heading_scope(chapter_ids, chapter_chunks, semantic)
     scope = resolve_heading_scope(query, catalog)
     if breadth in ("broad", "chapter") and scope.kind == "subsection":

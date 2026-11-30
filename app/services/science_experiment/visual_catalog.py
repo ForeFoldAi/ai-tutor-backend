@@ -443,24 +443,36 @@ def motion_grapher(cl: str) -> dict:
 
 
 def light_optics(cl: str) -> dict:
+    # "setup" is a named choice (rendered as buttons, not a number slider); each other
+    # slider only shows for the setups it applies to.
     return _exp(
         "light-optics-bench",
-        "Light: reflection & refraction",
-        "Drag the angle and see reflected / refracted rays.",
+        "Light: mirrors, glass and lenses",
+        "Pick a setup and move the sliders — the rays redraw as you go.",
         cl,
         subject="physics",
         kind="experiment",
         sliders=[
-            {"id": "angle", "label": "Incident angle", "min": 5, "max": 80, "step": 1, "default": 40, "unit": "°"},
-            {"id": "mode", "label": "Mode (0=mirror,1=lens)", "min": 0, "max": 1, "step": 1, "default": 0, "unit": ""},
+            {"id": "setup", "label": "Setup", "min": 0, "max": 2, "step": 1, "default": 0, "unit": "",
+             "choices": ["Plane mirror", "Glass block", "Convex lens"]},
+            {"id": "angle", "label": "Angle of incidence", "min": 5, "max": 80, "step": 1, "default": 40, "unit": "°",
+             "visibleWhen": {"setup": [0, 1]}},
+            {"id": "object_distance", "label": "Object distance", "min": 4, "max": 60, "step": 1, "default": 30, "unit": "cm",
+             "visibleWhen": {"setup": [2]}},
+            {"id": "focal_length", "label": "Focal length", "min": 6, "max": 20, "step": 1, "default": 10, "unit": "cm",
+             "visibleWhen": {"setup": [2]}},
         ],
         views=_views(
-            "Light source, mirror/lens, and screen.",
-            "Rays bounce or bend at the surface.",
-            "i = r for mirrors; denser media bend light toward the normal.",
+            "Rays leaving the object and meeting the mirror, glass or lens.",
+            "At each surface light either bounces back or changes speed and bends.",
+            "Mirror: angle i = angle r. Glass: bends toward the normal. Lens: 1/f = 1/v − 1/u.",
         ),
-        procedure=["Change angle of incidence.", "Toggle mirror vs lens mode."],
-        apparatus=["Ray box", "Mirror/lens", "Screen"],
+        procedure=[
+            "Choose a setup.",
+            "Move the angle (mirror, glass) or the object (lens) and watch the rays.",
+            "For the lens, bring the object inside the focal length and see the image flip.",
+        ],
+        apparatus=["Ray box", "Plane mirror", "Glass block", "Convex lens", "Screen"],
     )
 
 
@@ -475,7 +487,7 @@ def circuit(cl: str) -> dict:
         sliders=[
             {"id": "voltage", "label": "Voltage", "min": 1, "max": 12, "step": 1, "default": 6, "unit": "V"},
             {"id": "resistance", "label": "Resistance", "min": 1, "max": 20, "step": 1, "default": 6, "unit": "Ω"},
-            {"id": "switch", "label": "Switch (0=off,1=on)", "min": 0, "max": 1, "step": 1, "default": 1, "unit": ""},
+            {"id": "switch", "label": "Switch", "min": 0, "max": 1, "step": 1, "default": 1, "unit": "", "choices": ["Off", "On"]},
         ],
         calcs=[
             {"id": "current", "label": "Current", "formula": "voltage / resistance", "unit": "A"},

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.auth.exceptions import AuthException
 from app.modules.catalog.models import TextbookUpload
+from app.modules.student_learning.chapter_access import assert_chapter_access
 from app.modules.student_learning.enrollment import (
     compute_scope_key,
     student_book_choices,
@@ -309,6 +310,7 @@ def complete_chapter(db: Session, user: User, chapter_id: int) -> ChapterComplet
     tb = db.get(TextbookUpload, chapter_id)
     if tb is None:
         raise AuthException("Chapter not found.", status.HTTP_404_NOT_FOUND)
+    assert_chapter_access(db, user, [chapter_id])
     row = _upsert_progress(
         db,
         user_id=user.id,
@@ -341,6 +343,7 @@ def _messages_to_out(raw: list[dict]) -> list[TutorChatMessageOut]:
             role=m["role"],
             content=m["content"],
             created_at=m.get("created_at"),
+            extras=m.get("extras"),
         )
         for m in raw
     ]
@@ -394,6 +397,7 @@ def put_tutor_chat(
     tb = db.get(TextbookUpload, chapter_id)
     if tb is None:
         raise AuthException("Chapter not found.", status.HTTP_404_NOT_FOUND)
+    assert_chapter_access(db, user, [chapter_id])
 
     cleaned = sanitize_chat_messages([m.model_dump() for m in payload.messages])
     row = db.scalar(
@@ -407,11 +411,29 @@ def put_tutor_chat(
     subject = (payload.subject_name or tb.subject_name or "").strip()[:120]
     doc = parse_chat_storage(row.messages if row is not None else [])
 
+    if payload.delete_thread_id:
+        gone = payload.delete_thread_id.strip()
+        doc["threads"] = [t for t in doc["threads"] if t["id"] != gone]
+        if doc.get("active_thread_id") == gone or not any(
+            t["id"] == doc.get("active_thread_id") for t in doc["threads"]
+        ):
+            doc["active_thread_id"] = doc["threads"][-1]["id"] if doc["threads"] else ""
+        return _save_chat_doc(db, user, chapter_id, row, doc, subject, now)
+
+    if payload.rename_thread_id and (payload.rename_title or "").strip():
+        for t in doc["threads"]:
+            if t["id"] == payload.rename_thread_id.strip():
+                t["title"] = payload.rename_title.strip()[:80]
+                t["renamed"] = True
+                t["updated_at"] = now_iso
+        return _save_chat_doc(db, user, chapter_id, row, doc, subject, now)
+
     if payload.new_thread:
         if doc["threads"] and doc.get("active_thread_id"):
             for t in doc["threads"]:
                 if t["id"] == doc["active_thread_id"] and t.get("messages"):
-                    t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
+                    if not t.get("renamed"):
+                        t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
                     t["updated_at"] = now_iso
                     break
         new_id = new_thread_id()
@@ -438,7 +460,8 @@ def put_tutor_chat(
             if t["id"] == thread_id:
                 if cleaned or payload.messages == []:
                     t["messages"] = cleaned
-                t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
+                if not t.get("renamed"):
+                    t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
                 t["updated_at"] = now_iso
                 found = True
                 break
@@ -459,6 +482,10 @@ def put_tutor_chat(
         else:
             doc["active_thread_id"] = thread_id
 
+    return _save_chat_doc(db, user, chapter_id, row, doc, subject, now)
+
+
+def _save_chat_doc(db: Session, user: User, chapter_id: int, row, doc: dict, subject: str, now) -> TutorChatResponse:
     active = doc.get("active_thread_id") or ""
     cap_threads(doc, active=active)
 
