@@ -79,7 +79,10 @@ def health() -> dict[str, str]:
 
 
 class ChatVoiceRequest(BaseModel):
-    message: str
+    message: str = Field(max_length=40000)
+
+
+_CHAT_VOICE_MAX_CHARS = 6000
 
 
 async def _chat_voice_mp3_stream(text: str) -> AsyncIterator[bytes]:
@@ -119,6 +122,11 @@ async def chat_voice(
     text = req.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail=EMPTY_VOICE_MESSAGE)
+    # Read-aloud is for one tutor answer, not an open TTS proxy: cap at a sentence boundary.
+    if len(text) > _CHAT_VOICE_MAX_CHARS:
+        cut = text[:_CHAT_VOICE_MAX_CHARS]
+        end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+        text = cut[: end + 1] if end > _CHAT_VOICE_MAX_CHARS // 2 else cut
 
     return StreamingResponse(
         _chat_voice_mp3_stream(text),
@@ -479,9 +487,14 @@ async def voice_tts_pcm(
     """
     from app.services import edge_tts_service as edge
 
+    from app.services.tts_sanitize import sanitize_for_tts
+
     voice = edge.voice_for_gender(req.gender, req.voice) or edge.PRIMARY_VOICE
+    # Never read markdown aloud ("star star refraction"): the voice answer streams in
+    # sentence chunks that can still carry **bold**, list markers or LaTeX.
+    spoken = sanitize_for_tts(req.text) or req.text
     try:
-        mp3 = await edge.synthesize_mp3(req.text, voice=voice)
+        mp3 = await edge.synthesize_mp3(spoken, voice=voice)
     except Exception:
         logger.exception("edge tts synthesis failed")
         raise HTTPException(status_code=502, detail="tts_failed")

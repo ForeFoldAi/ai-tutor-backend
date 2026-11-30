@@ -283,6 +283,21 @@ def _title_display(title: str) -> str:
     return t
 
 
+_MINOR_WORDS = frozenset("a an the to of in on at by for and or with from is it its as be".split())
+
+
+def _looks_like_heading(title: str) -> bool:
+    """Long real headings ("What Can a Force Do to the Objects on Which It Is Applied?") are
+    questions or Title Case; long figure captions are sentence case."""
+    t = (title or "").strip()
+    if t.endswith("?"):
+        return True
+    words = [w for w in re.findall(r"[A-Za-z][\w'-]*", t) if w.lower() not in _MINOR_WORDS]
+    if len(words) < 3:
+        return False
+    return sum(1 for w in words if w[0].isupper()) / len(words) >= 0.7
+
+
 def list_chapter_topics(
     *,
     chapter_id: int,
@@ -348,7 +363,10 @@ def list_chapter_topics(
             if not _is_usable_topic_title(title, chapter_name=chapter_name):
                 continue
             # One-dot figure captions tend to be long sentence-like titles.
-            if num.count(".") == 1 and (len(title) > 48 or title.lower().startswith("ray diagrams")):
+            if num.count(".") == 1 and (
+                (len(title) > 48 and not _looks_like_heading(title))
+                or title.lower().startswith("ray diagrams")
+            ):
                 continue
             key = topic_key(title)
             if not key or key in seen_local:

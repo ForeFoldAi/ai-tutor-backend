@@ -57,9 +57,10 @@ def _fetch_related_images(
     conversation_history: list[dict] | None,
     top_n: int,
 ) -> list[dict]:
+    from app.services.image_service.caption_search import merge_candidates, search_chapter_figures
     from app.services.section_retrieval import related_images_for_heading_scope
 
-    return related_images_for_heading_scope(
+    primary = related_images_for_heading_scope(
         scope,
         collection_name=collection_name,
         chapter_ids=chapter_ids,
@@ -70,6 +71,11 @@ def _fetch_related_images(
         conversation_history=conversation_history,
         fallback_top_n=top_n,
     )
+    # Page-based retrieval only sees figures near the retrieved text; add the chapter's
+    # best caption matches so the right map / diagram / portrait can be picked at all.
+    explicit = _explicit_show_image_ask(query)
+    extra = search_chapter_figures(query, chapter_ids, explicit=explicit)
+    return merge_candidates(primary, extra, explicit=explicit) if extra else primary
 
 
 def _docs_text(docs: list[Any] | None) -> str:
@@ -278,8 +284,9 @@ def requested_figure_prompt_block(numbers: list[str], found: list[dict]) -> str:
     if found:
         pages = ", ".join(str(f.get("page")) for f in found)
         lines.append(
-            "These figures are ALREADY DISPLAYED on the student's screen right now. Say it is on "
-            "their screen, then briefly explain what it shows using only the details above and the "
+            "The app is showing these figures with your reply. Introduce the figure naturally by its "
+            "number (\"Here's Fig. 3.9 …\") — don't say it is displayed on their screen — then "
+            "briefly explain what it shows using only the details above and the "
             f"chapter context. If you mention a page, use exactly: {pages}. Never say you cannot "
             "show, find or generate images, and never send them to look it up elsewhere."
         )
@@ -365,6 +372,34 @@ def _explicit_show_image_ask(question: str) -> bool:
 
 
 async def _select_related_images_for_answer(
+    question: str,
+    answer: str,
+    candidates: list[dict],
+    *,
+    retrieved_docs: list[Any] | None = None,
+    chapter_ids: list[str] | None = None,
+) -> list[dict]:
+    """Final figure pick, minus crops that are mostly printed page text."""
+    import asyncio
+
+    from app.services.image_service.image_intent_extractor import figure_numbers_cited_in_text
+    from app.services.image_service.text_heavy import drop_text_heavy
+
+    picked = await _select_related_images_core(
+        question, answer, candidates, retrieved_docs=retrieved_docs, chapter_ids=chapter_ids
+    )
+    if not picked:
+        return picked
+    asked = set(figure_numbers_cited_in_text(question or ""))
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(drop_text_heavy, picked, keep_figures=asked), timeout=4.0
+        )
+    except Exception:
+        return picked
+
+
+async def _select_related_images_core(
     question: str,
     answer: str,
     candidates: list[dict],

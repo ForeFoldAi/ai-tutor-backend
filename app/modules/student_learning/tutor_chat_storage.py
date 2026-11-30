@@ -2,10 +2,41 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 
-_CHAT_MESSAGE_CAP = 80
-_CHAT_THREAD_CAP = 12
+_CHAT_MESSAGE_CAP = 200
+_CHAT_THREAD_CAP = 30
+# Per-message cap on stored figures / panels; a larger blob is dropped, never the text.
+_EXTRAS_MAX_BYTES = 60_000
+_EXTRAS_KEYS = (
+    "related_images",
+    "math_lesson",
+    "science_experiment",
+    "continue_part",
+    "continue_parts",
+    "sources",
+    "grounded",
+    "is_error",
+    "channel",
+)
+
+
+def _clean_extras(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    out = {k: raw[k] for k in _EXTRAS_KEYS if k in raw and raw[k] not in (None, [], {})}
+    if not out:
+        return None
+    try:
+        if len(json.dumps(out, default=str)) > _EXTRAS_MAX_BYTES:
+            # Keep the small, important bits; drop the heavy panels.
+            out = {k: v for k, v in out.items() if k not in ("math_lesson", "science_experiment")}
+            if len(json.dumps(out, default=str)) > _EXTRAS_MAX_BYTES:
+                return None
+    except (TypeError, ValueError):
+        return None
+    return out
 
 
 def sanitize_chat_messages(raw: list) -> list[dict]:
@@ -21,14 +52,16 @@ def sanitize_chat_messages(raw: list) -> list[dict]:
         text = content.strip()
         if not text:
             continue
-        cleaned.append(
-            {
-                "id": str(mid),
-                "role": role,
-                "content": text[:20000],
-                "created_at": m.get("created_at") if isinstance(m.get("created_at"), str) else None,
-            }
-        )
+        row = {
+            "id": str(mid),
+            "role": role,
+            "content": text[:20000],
+            "created_at": m.get("created_at") if isinstance(m.get("created_at"), str) else None,
+        }
+        extras = _clean_extras(m.get("extras"))
+        if extras:
+            row["extras"] = extras
+        cleaned.append(row)
     return cleaned
 
 
@@ -53,14 +86,15 @@ def parse_chat_storage(raw) -> dict:
             if not isinstance(t, dict) or not t.get("id"):
                 continue
             msgs = sanitize_chat_messages(t.get("messages") or [])
-            threads.append(
-                {
-                    "id": str(t["id"]),
-                    "title": str(t.get("title") or thread_title(msgs)),
-                    "messages": msgs,
-                    "updated_at": t.get("updated_at"),
-                }
-            )
+            row = {
+                "id": str(t["id"]),
+                "title": str(t.get("title") or thread_title(msgs)),
+                "messages": msgs,
+                "updated_at": t.get("updated_at"),
+            }
+            if t.get("renamed"):
+                row["renamed"] = True
+            threads.append(row)
         active = str(raw.get("active_thread_id") or "")
         if threads and not any(t["id"] == active for t in threads):
             active = threads[-1]["id"]

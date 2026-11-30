@@ -502,8 +502,12 @@ def finalize_math_answer(
 
         asked = match_query_topic_visualization(query, class_level)
         asked_type = ((asked or {}).get("visualization") or {}).get("visualizationType")
-        if asked_type and asked_type != (catalog.get("visualization") or {}).get("visualizationType"):
-            catalog, query_led = asked, True
+        if asked_type:
+            # The question names its topic ("hypotenuse"): that visual wins, even when the
+            # answer's arithmetic ("6² + 8²") would otherwise pull in an exponent panel.
+            query_led = True
+            if asked_type != (catalog.get("visualization") or {}).get("visualizationType"):
+                catalog = asked
             if lesson is not None and (lesson.get("visualization") or {}).get("visualizationType") != asked_type:
                 lesson = None
     # Soft-merge only when first fence is weak — resolve_grounded_panel is source of truth.
@@ -523,7 +527,32 @@ def finalize_math_answer(
     if grounded is None:
         return clean, None
     lesson = apply_math_lesson_display_policy(grounded, query)
+    lesson = _seed_sliders_from_question(lesson, query)
     return clean, inject_sympy_algebra_steps(lesson, query, class_level)
+
+
+# Panels whose sliders map, in order, to the numbers a student's problem states.
+_SEEDABLE = {"pythagoras": ("a", "b")}
+
+
+def _seed_sliders_from_question(lesson: dict[str, Any] | None, query: str) -> dict[str, Any] | None:
+    """Open the panel on the student's own numbers ("sides 6 cm and 8 cm" -> a=6, b=8)."""
+    viz = (lesson or {}).get("visualization") or {}
+    ids = _SEEDABLE.get(str(viz.get("visualizationType") or ""))
+    if not ids:
+        return lesson
+    nums = [float(n) for n in re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)(?![\w.])", query or "")]
+    if len(nums) != len(ids) or any(n <= 0 for n in nums):
+        return lesson
+    by_id = {s.get("id"): s for s in viz.get("sliders") or [] if isinstance(s, dict)}
+    if not all(i in by_id for i in ids):
+        return lesson
+    for sid, value in zip(ids, nums):
+        sl = by_id[sid]
+        sl["default"] = value
+        if float(sl.get("max") or 0) < value:
+            sl["max"] = max(value * 2, value + 5)
+    return lesson
 
 
 def extract_math_lesson_from_answer(answer: str) -> tuple[str, dict[str, Any] | None]:

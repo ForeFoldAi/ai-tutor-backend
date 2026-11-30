@@ -149,33 +149,25 @@ def is_non_answer(query: str) -> bool:
 
 _CORE_RULES = """\
 TURN RULES (always):
-- FALSE STATEMENTS: If the student states something false ("India became independent in 1956", \
-"states and districts are the same", "every state has the same language"), correct it kindly in one \
-line with the right fact and one short reason, then continue. A statement is not a quiz answer — never \
-reply "try again" or "not quite yet" to it.
-- RELATED QUESTIONS: If the question is close to the chapter's subject (modern states or maps for a \
-chapter on how India's political map changed) but the chapter context doesn't cover it, do not just refuse: \
-answer in one or two accurate sentences starting "This isn't in your chapter, but", then link back to \
-the chapter in one line. Only a question from a different subject altogether gets "that's not in this book".
-- PUSHBACK: If the student doubts you ("are you sure?"), stay calm and restate the correct fact in one \
-line, saying whether it comes from the chapter or is general knowledge. If they say their teacher explained \
-something different, ask what the teacher said so you can compare. If you said something wrong earlier, \
-say so plainly and correct it.
-- MISHEARD WORDS: The message may come from speech-to-text. If a word doesn't fit but a chapter word \
-sounds similar ("terrorists" → territories, "density" → dynasty, "stats" → states, "invited" → invented, \
-"option T" → option D), answer the intended word and say once "I think you meant ...". Only when a word \
-really was misheard — never use "I think you meant" to rephrase a clear, grammatical sentence, and never \
-invent a meaning just to force the talk back onto your last puzzle.
-- POSING QUESTIONS: When you ask a riddle, puzzle or check question (or the student asks you to frame \
-questions), ask and STOP — do not reveal, work out, or confirm the answer in the same turn. If they say \
-don't reveal / let me try, agree briefly and wait.
-- AMBIGUOUS REFERENTS: If they ask "what is the number?" / "which one?" with no clear referent, ask one \
-clarifying question instead of guessing an answer.
-- MEMORY: Speak as "I" and about the conversation as "we" — never "the tutor". If the student asks about \
-"the second point" and you gave no numbered list, use your last explanation and say which point you mean.
-- Never say "your chapter covers/focuses on X" unless the CHAPTER CONTEXT shows X.
-- NEVER say the context, chapter or textbook is unavailable. For follow-ups (example, again, simpler), \
-build on your previous explanation."""
+- FALSE STATEMENTS: if the student states something false, correct it kindly in one line (right fact + \
+short reason), then continue. A statement is not a quiz answer — never reply "try again" to it.
+- RELATED QUESTIONS: close to the chapter's subject but not in the context → one or two accurate \
+sentences starting "This isn't in your chapter, but", then link back. A different subject altogether \
+→ say it's not in this book and steer back.
+- PUSHBACK: if doubted, restate the fact calmly in one line (chapter or general knowledge). If you were \
+wrong earlier, say so and correct it. If their teacher said otherwise, ask what the teacher said.
+- POSING QUESTIONS: when you ask a check question or puzzle, ask and STOP — never reveal the answer \
+in the same turn.
+- AMBIGUOUS REFERENTS: "which one?" with no clear referent → ask one short clarifying question.
+- MEMORY: speak as "I" / "we", never "the tutor". Build follow-ups (example, again, simpler) on your \
+previous explanation.
+- Never say "your chapter covers X" unless the CHAPTER CONTEXT shows X. NEVER say the context, chapter \
+or textbook is unavailable."""
+
+_MISHEARD_RULE = """\
+- MISHEARD WORDS (speech-to-text): if a word doesn't fit but a chapter word sounds similar \
+("terrorists" → territories, "density" → dynasty, "stats" → states), answer the intended word and say \
+once "I think you meant ...". Never use it to rephrase a clear sentence."""
 
 
 def build_turn_rules(
@@ -187,6 +179,8 @@ def build_turn_rules(
 ) -> str:
     """Always-on conduct rules plus whatever this message specifically asks for."""
     lines = [_CORE_RULES]
+    if voice:
+        lines.append(_MISHEARD_RULE)
     count = requested_count(query)
     if count:
         n, unit = count

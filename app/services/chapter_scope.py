@@ -76,6 +76,10 @@ _CURRENT_LESSON_QUERY_RE = re.compile(
     r"|what(?:'s|\s+(?:is|does|will|are))\s+(?:in|this|the)\s+(?:lesson|topic)\b"
     r"|(?:what\s+(?:is|are)\s+)?(?:(?:this|the|current)\s+)?(?:lesson|topic)\s+about\b"
     r"|(?:the\s+)?(?:lesson|topic)\s+(?:we(?:'re|\s+are)\s+(?:learning|studying|covering))\b"
+    # "what is the main message / theme / moral of this lesson|story|poem" — about the lesson itself.
+    r"|(?:main|central|key|big|overall)?\s*(?:message|idea|ideas|theme|themes|moral|point|points|summary|gist)\s+"
+    r"(?:of|in|from)\s+(?:this|the|current)\s+(?:lesson|chapter|story|poem|unit|text|play|essay)\b"
+    r"|(?:this|the)\s+(?:story|poem|unit|play|essay)\s+(?:is\s+)?about\b"
     r")",
     re.I,
 )

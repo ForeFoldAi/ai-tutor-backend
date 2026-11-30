@@ -201,7 +201,8 @@ def _struggle_simplify_prompt_override(query: str) -> dict[str, str] | None:
     return {
         "instruction": (
             "The student is struggling or asked for a simpler explanation. "
-            "Open with one warm line (\"It's okay to be stuck\"). "
+            "If they said they are confused or stuck, open with one short warm line; "
+            "if they only asked for simpler words, start directly with the answer. "
             "Use everyday words only — no Snell's law, no sin i / sin r, no long formula dump "
             "unless they asked for the formula. Never say \"according to the chapter\". "
             "One analogy. Max 3 short steps. "

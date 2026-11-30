@@ -29,6 +29,7 @@ from app.config import (
     llm_base_url_for,
     llm_fallback_for,
     llm_model_for,
+    model_chat_template_params,
     model_extra_params,
 )
 from app.services import key_pool
@@ -127,6 +128,7 @@ def _payload(
         "temperature": LLM_TEMPERATURE if temperature is None else temperature,
     }
     body.update(model_extra_params(body["model"]))
+    body.update(model_chat_template_params(body["model"]))
     if stream:
         body["stream"] = True
     return body
@@ -424,7 +426,12 @@ def _park(target: dict[str, str], wait: float) -> None:
 
 def _target_body(body: dict[str, Any], target: dict[str, str]) -> dict[str, Any]:
     out = {k: v for k, v in body.items() if k != "reasoning_effort"}
-    return {**out, "model": target["model"], **model_extra_params(target["model"])}
+    return {
+        **out,
+        "model": target["model"],
+        **model_extra_params(target["model"]),
+        **model_chat_template_params(target["model"]),
+    }
 
 
 def _target_request(client: httpx.AsyncClient, target: dict[str, str], body: dict[str, Any], *, stream: bool, timeout: float):

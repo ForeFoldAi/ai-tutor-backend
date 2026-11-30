@@ -89,13 +89,21 @@ def test_should_use_for_science_subject():
     )
 
 
-def test_should_use_for_factual_science_teaching():
-    """Factual classify must still enable interactive for real science teaching asks."""
-    assert should_use_interactive_science_experiment(
-        subject_name="Science",
-        answer_type="factual",
-        query="What kind of materials do we need to make a lamp glow?",
-        class_level="CLASS_9",
+def test_should_use_for_factual_science_teaching(monkeypatch):
+    """Default (explicit) mode: a plain factual ask gets prose only; asking to see it gets a lab.
+    SCIENCE_LAB_MODE=auto keeps the old always-on behaviour."""
+    import app.services.science_experiment.service as svc
+
+    kw = dict(subject_name="Science", answer_type="factual", class_level="CLASS_9")
+    assert not svc.should_use_interactive_science_experiment(
+        query="What kind of materials do we need to make a lamp glow?", **kw
+    )
+    assert svc.should_use_interactive_science_experiment(
+        query="Show me what materials make a lamp glow", **kw
+    )
+    monkeypatch.setattr(svc, "_LAB_MODE", "auto")
+    assert svc.should_use_interactive_science_experiment(
+        query="What kind of materials do we need to make a lamp glow?", **kw
     )
 
 

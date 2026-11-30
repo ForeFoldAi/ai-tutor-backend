@@ -28,7 +28,7 @@ def test_prompt_block_carries_real_page_and_on_screen_note():
     }
     block = requested_figure_prompt_block(["2.12"], [fig])
     assert "textbook page 13" in block
-    assert "ALREADY DISPLAYED" in block
+    assert "showing these figures" in block and "don't say it is displayed" in block
     assert "use exactly: 13" in block
 
 

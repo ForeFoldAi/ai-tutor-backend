@@ -312,7 +312,7 @@ _SUBJECT_GUIDELINES_MATH_ELEMENTARY = (
 _SUBJECT_GUIDELINES_MATH_CONCEPT = (
     "You are a Mathematics Tutor explaining concepts clearly for the student's grade level.\n\n"
     "Additional rules:\n"
-    "- Match vocabulary and depth to the student's class (see CLASS-BASED TEACHING above).\n"
+    "- Match vocabulary and depth to the student's class (see CLASS LEVEL above).\n"
     "- For explain / compare / discuss questions: use clear paragraphs — NOT eight-section exam headers.\n"
     "- State definitions and properties accurately; use correct mathematical terms for this grade.\n"
     f"- {_DEFINE_SYMBOLS_RULE}\n"

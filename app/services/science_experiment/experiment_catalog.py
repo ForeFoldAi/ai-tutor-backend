@@ -533,19 +533,20 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
     (re.compile(r"\b(respiration|breathing|mitochondria)\b", re.I), _respiration, "Respiration", "Gas exchange in living cells.", "Cells release energy from glucose."),
     (re.compile(r"\b(digestion|digestive|stomach|intestine|enzyme)\b", re.I), _digestion, "Digestion", "Follow food through the body.", "Food is broken into absorbable nutrients."),
     (re.compile(r"\b(blood\s+circulat|heart\s+beat|cardiovascular|artery|vein)\b", re.I), _blood_circulation, "Blood Circulation", "See blood flow through the heart.", "Heart pumps blood in two circuits."),
-    (re.compile(r"\b(magnet|magnetic\s+field|magnetism|compass)\b", re.I), _magnetism, "Magnetism", "Explore magnetic field lines.", "Magnets have north and south poles."),
+    (re.compile(r"\b(magnet\w*|magnetic\s+field|magnetism|compass|electromagnet\w*)\b", re.I), _magnetism, "Magnetism", "Explore magnetic field lines.", "Magnets have north and south poles."),
     (re.compile(r"\b(electric|circuit|current|voltage|resistance|bulb|lamp|wire|conductor|insulator|battery|glow|torch)\b", re.I), _electricity, "Electricity", "Build and observe a circuit.", "Current flows when circuit is complete."),
     (re.compile(r"\b(reflect|reflection|mirror)\b", re.I), _light_reflection, "Light Reflection", "Rays bouncing off surfaces.", "Angle of incidence equals reflection."),
-    (re.compile(r"\b(refract|refraction|bending\s+of\s+light|prism)\b", re.I), _refraction, "Refraction", "Light bending in water or glass.", "Light slows in denser media."),
+    # Lenses form images by refraction (Curiosity Ch.10 "Light: Mirrors and Lenses").
+    (re.compile(r"\b(refract\w*|bending\s+of\s+light|prism|lens(?:es)?|convex|concave|focal|magnif\w*|image\s+formation|forms?\s+an?\s+image)\b", re.I), _refraction, "Refraction", "Light bending in water or glass.", "Light slows in denser media."),
     (re.compile(r"\b(acid|base|alkali|ph\s*indicator|litmus|neutrali[sz])\b", re.I), _acids_bases, "Acids & Bases", "Watch colour change with pH.", "pH measures acidity."),
     (re.compile(r"\b(chemical\s+reaction|burning|combustion|magnesium|bond|react)\b", re.I), _chemical_reaction, "Chemical Reactions", "Particle-level bond changes.", "Reactants form new products."),
-    (re.compile(r"\b(solid|liquid|gas|states?\s+of\s+matter|melting|boiling|freezing)\b", re.I), _states_of_matter, "States of Matter", "See molecules speed up or slow down.", "Temperature changes kinetic energy."),
+    (re.compile(r"\b(solid|liquid|gas|states?\s+of\s+matter|melting|boiling|freezing|particles?|particulate|diffusion|interparticle)\b", re.I), _states_of_matter, "States of Matter", "See molecules speed up or slow down.", "Temperature changes kinetic energy."),
     (re.compile(r"\b(heat\s+transfer|conduction|convection|radiation|thermal)\b", re.I), _heat_transfer, "Heat Transfer", "Heat flowing between objects.", "Heat moves from hot to cold."),
     (re.compile(r"\b(water\s+cycle|evaporation|condensation|precipitation|rain\s+cycle)\b", re.I), _water_cycle, "Water Cycle", "Continuous environmental water movement.", "Solar energy drives the cycle."),
     (re.compile(r"\b(sound\s+wave|vibration|frequency|pitch|loudness|echo)\b", re.I), _sound, "Sound", "Vibrating particles and waves.", "Sound is a longitudinal wave."),
     (
         re.compile(
-            r"\b(pressure|P\s*=\s*F\s*/\s*A|N\s*/\s*cm|contact\s+area|"
+            r"\b(pressure|P\s*=\s*F\s*/\s*A|N\s*/\s*cm|contact\s+area|wind|cyclone|"
             r"force|motion|newton|friction|accelerat|velocity|momentum)\b",
             re.I,
         ),
@@ -578,7 +579,7 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
         "See how the body stays well with food, water, and rest.",
         "Body systems work together to keep us healthy.",
     ),
-    (re.compile(r"\b(solar\s+system|planet|orbit|earth\s+revolution|sun\s+and\s+moon)\b", re.I), _solar_system, "Solar System", "Planets orbiting the Sun.", "Gravity keeps planets in orbit."),
+    (re.compile(r"\b(solar\s+system|planet|orbit|earth\s+revolution|sun\s+and\s+moon|phases?\s+of\s+(?:the\s+)?moon|lunar|calendar|constellation|night\s+sky)\b", re.I), _solar_system, "Solar System", "Planets orbiting the Sun.", "Gravity keeps planets in orbit."),
     (re.compile(r"\b(human\s+organ|body\s+system|anatomy|heart|lung|kidney|brain|organs?\s+and\s+systems?)\b", re.I), _human_organs, "Human Organs", "Explore organ systems.", "Organs work together in systems."),
     (re.compile(r"\b(experiment|lab|observe|demonstration|activity)\b", re.I), _concept_explorer, "Science Experiment", "Hands-on exploration.", "Observe, predict, test."),
 ]

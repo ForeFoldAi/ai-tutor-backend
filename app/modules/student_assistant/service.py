@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from zoneinfo import ZoneInfo
+from datetime import datetime
+import os
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -74,6 +77,11 @@ Student facts (enrollment, progress, school, tutor):
 
 Academic / out-of-book help:
 - Use general knowledge, pitched at their grade. Prefer clear steps and simple examples.
+- Factual questions (who / what / when / where): start with the standard answer a school textbook or quiz
+  expects, in one line (e.g. "Gandhi's political guru was Gopal Krishna Gokhale."), then add context.
+  Don't present people who merely influenced or admired someone as the answer, and don't invent quotes.
+  When TEXTBOOK CONTEXT, REFERENCE NOTES or WEB RESULTS cover the fact, follow them over your memory;
+  if none do and you aren't sure, say so.
 - For code, show short lines of code as plain text (no code fences), each line on its own line.
 - When TEXTBOOK CONTEXT is present and relevant, prefer it; if the question is outside the textbook, still answer helpfully (this mode allows out-of-book).
 - Never add source labels such as "Beyond your textbook:", "Beyond this chapter" or "Additional context:" — just answer naturally.
@@ -104,11 +112,11 @@ Textbook rule:
 - Answer using TEXTBOOK CONTEXT below (and detected subject/chapter).
 - This mode covers ANY enrolled textbook chapter, not only the last one.
 - If the student asks about another chapter — by number, title, or subject + chapter (e.g. "explain me social chapter 2") — answer that chapter. They do not need to say "switch".
-- Other enrolled chapters are still textbook topics. Do NOT call them out-of-book. Do NOT send the student to Ask AI Tutor just because they named a different chapter.
+- Other enrolled chapters are still textbook topics. Do NOT call them out-of-book. Do NOT send the student to Ask Learn Mastro just because they named a different chapter.
 - DETECTED SCOPE follows their latest textbook question; do not refuse because it differs from an earlier chapter.
 - Informal wording and typos are fine (e.g. "explain me", "Delhi Sultane") — infer the intended textbook topic.
 - If TEXTBOOK CONTEXT is missing, empty, or the question is not a textbook topic (platform, account, general knowledge with no chapter), do NOT invent an answer from general knowledge.
-- Only then reply briefly: this Quick Start mode is for textbook topics only, and ask them to open Ask AI Tutor for general / platform / out-of-book questions.
+- Only then reply briefly: this Quick Start mode is for textbook topics only, and ask them to open Ask Learn Mastro (free chat) for general / platform / out-of-book questions.
 
 Detect subject/topic from the question when possible. Do not ask them to pick a subject or chapter first.
 
@@ -145,7 +153,7 @@ If they only ask a theory/topic question with no request to practice (e.g. "what
 Textbook rule (STRICT):
 - Problems must be grounded in TEXTBOOK CONTEXT below (and detected subject/chapter).
 - If TEXTBOOK CONTEXT is missing or the request is outside the textbook, do NOT invent problems from general knowledge.
-- In that case reply briefly: this mode is for textbook practice only, and ask them to open Ask AI Tutor for general / platform / out-of-book help.
+- In that case reply briefly: this mode is for textbook practice only, and ask them to open Ask Learn Mastro (free chat) for general / platform / out-of-book help.
 
 Chapter stickiness:
 - Stay on the SAME detected chapter for the whole conversation unless the student clearly names a different chapter.
@@ -173,7 +181,7 @@ Do NOT give only a one-line definition — use a few short steps and one simple 
 Textbook rule (STRICT):
 - Explain ONLY using TEXTBOOK CONTEXT below (and detected subject/chapter).
 - If TEXTBOOK CONTEXT is missing or the topic is outside the textbook, do NOT invent a lesson from general knowledge.
-- In that case reply briefly: this mode is for textbook explanations only, and ask them to open Ask AI Tutor for general / platform / out-of-book questions.
+- In that case reply briefly: this mode is for textbook explanations only, and ask them to open Ask Learn Mastro (free chat) for general / platform / out-of-book questions.
 
 Detect subject/topic from the request when possible. Do not ask them to pick a subject or chapter first.
 
@@ -335,7 +343,9 @@ def _token_in(token: str, haystack: str) -> bool:
     """True if token appears in haystack, allowing light stem overlap."""
     if not token or not haystack:
         return False
-    if token in haystack:
+    # Whole words only: "wit" (Wit and Wisdom) must not match inside "with", which sent
+    # "explain refraction of light with an example" to the English chapter.
+    if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", haystack):
         return True
     # ponytail: O(words) stem overlap; ceiling = shared 5-letter prefixes colliding
     # across chapters — upgrade to a real stemmer if false chapter picks rise.
@@ -531,6 +541,20 @@ def _scope_from_enrolled_content(overview, q: str) -> dict:
     return _scope_dict(best_subj, best_ch, best_score)
 
 
+_PLATFORM_QUERY_RE = re.compile(
+    r"\b(?:"
+    r"my\s+(?:subjects?|progress|marks|scores?|streak|assignments?|homework|classes|teachers?|"
+    r"timetable|account|profile|lessons?|study\s+time|results?)"
+    r"|how\s+am\s+i\s+doing|how\s+(?:am\s+i|i'?m)\s+progressing"
+    r"|what\s+(?:subjects|chapters|books)\s+(?:do\s+i|have\s+i)"
+    r"|which\s+chapters?\s+(?:are\s+)?(?:left|remaining|pending|done|completed)"
+    r"|what\s+should\s+i\s+(?:study|learn|revise)\s*(?:next|today|now)?\s*\??$"
+    r"|study\s+plan|continue\s+where\s+i\s+left"
+    r")\b",
+    re.I,
+)
+
+
 def detect_learning_scope(
     db: Session,
     user: User,
@@ -546,12 +570,17 @@ def detect_learning_scope(
     *overview* and *turn* (from ``_resolve_turn_context``) let the caller share work
     it already did this turn.
     """
+    mode = normalize_agent_mode(agent_mode)
+    # "What subjects do I have / how am I doing?" is about the student's account, not a
+    # textbook topic: content search matched it to a random chapter ("Power Play") and
+    # stuffed unrelated textbook text into the prompt.
+    if mode == "free" and _PLATFORM_QUERY_RE.search(query or ""):
+        return {}
     if overview is None:
         overview = learning_service.get_overview(db, user)
     if not overview.subjects:
         return {}
 
-    mode = normalize_agent_mode(agent_mode)
     conv, recent_hist, mem = turn or _resolve_turn_context(query, conversation_history)
     q_resolved = conv.retrieval_query or query
     q_full = _scope_query_text(q_resolved, recent_hist)
@@ -666,7 +695,7 @@ def _textbook_snippets(
             )
         else:
             header = (
-                "TEXTBOOK CONTEXT (use ONLY this material; if missing, redirect to Ask AI Tutor):\n"
+                "TEXTBOOK CONTEXT (use ONLY this material; if missing, redirect to Ask Learn Mastro (free chat)):\n"
             )
         return header + "\n---\n".join(bits)
     except Exception:
@@ -677,6 +706,27 @@ def _textbook_snippets(
             exc_info=True,
         )
         return ""
+
+
+def _today() -> datetime:
+    try:
+        return datetime.now(ZoneInfo(os.environ.get("TUTOR_TIMEZONE", "Asia/Kolkata")))
+    except Exception:
+        return datetime.now()
+
+
+def _date_block(mode: str, *, has_web: bool) -> str:
+    """The model's knowledge stops at its training date; without today's date it talks as if it
+    were still that year."""
+    line = f"TODAY'S DATE: {_today().strftime('%A, %d %B %Y')}."
+    if mode != "free" or has_web:
+        return line
+    return (
+        line
+        + " Your general knowledge comes from training and may be out of date. For anything that changes "
+        "over time (news, who holds an office, sports results, prices, recent discoveries or launches), say "
+        "that your information may not be the latest and suggest checking a trusted, up-to-date source."
+    )
 
 
 def _build_messages(
@@ -691,6 +741,7 @@ def _build_messages(
     conversation_memory: str = "",
     image_understanding_block: str = "",
     math_prompt_block: str = "",
+    web_block: str = "",
 ) -> list[dict[str, str]]:
     mode = normalize_agent_mode(agent_mode)
     template = _MODE_PROMPTS[mode]
@@ -707,7 +758,7 @@ def _build_messages(
             "Do not invent textbook content, and never answer from a different subject. "
             "If DETECTED SCOPE names a subject but no chapter, say you couldn't find that "
             "chapter in their book for that subject and list its chapter titles from STUDENT CONTEXT "
-            "so they can pick one. Otherwise tell the student to use Ask AI Tutor "
+            "so they can pick one. Otherwise tell the student to use Ask Learn Mastro (free chat) "
             "for general or out-of-book questions."
         )
     system = template.format(
@@ -716,6 +767,9 @@ def _build_messages(
         detected=detected,
         textbook=textbook_block,
     )
+    system = system + "\n\n" + _date_block(mode, has_web=bool(web_block.strip()))
+    if web_block.strip():
+        system = system + f"\n\n{web_block.strip()}"
     if conversation_memory.strip():
         system = system + f"\n\n{conversation_memory}"
     if image_understanding_block.strip():
@@ -779,6 +833,7 @@ class _Turn:
     overview: object
     fallback: str
     plan: ListTurnPlan = field(default_factory=ListTurnPlan)
+    sources: list[dict] = field(default_factory=list)
 
     def incomplete(self, answer: str) -> bool:
         if self.plan.expected_items:
@@ -810,7 +865,8 @@ def _prepare_turn(
     image_unclear: bool,
     image_block: str,
     math_block: str,
-) -> tuple[list[dict[str, str]], str]:
+    voice_mode: bool = False,
+) -> tuple[list[dict[str, str]], str, list[dict]]:
     """Blocking turn setup (DB, embeddings, vector search, SymPy) — run in a worker thread.
 
     Returns the LLM messages and the student-facing text to show if the model returns nothing.
@@ -846,6 +902,33 @@ def _prepare_turn(
         context=textbook,
         conversation_history=recent_hist,
     )
+    # Free mode only: recent / changing facts come from a live web search (off without a key).
+    # Factual "who/what/when" questions also get encyclopedia notes (free, no key): the model's
+    # memory got "Who was Gandhi's guru?" wrong, and the textbook never says "guru".
+    web_block, sources = "", []
+    if mode == "free" and not image_block:
+        from app.services import reference_lookup, web_search
+
+        factual = reference_lookup.needs_reference(query)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            web_f = pool.submit(web_search.search, query, today=_today(), factual=factual)
+            ref_f = pool.submit(reference_lookup.lookup, query) if factual else None
+            found = web_f.result()
+            notes = ref_f.result() if ref_f is not None else None
+        blocks = []
+        if notes:
+            blocks.append(reference_lookup.prompt_block(notes))
+        if found:
+            blocks.append(web_search.prompt_block(found))
+            sources = web_search.sources_payload(found)
+        if notes and not found:
+            sources = [
+                {"n": i, "title": t, "url": "https://en.wikipedia.org/wiki/" + t.replace(" ", "_"), "site": "wikipedia.org"}
+                for i, t in enumerate(notes.titles[:3], 1)
+            ]
+        web_block = "\n\n".join(blocks)
+        if web_block and voice_mode:
+            web_block += "\nThis answer is spoken: don't read out citation numbers or links — name the source once if useful."
     messages = _build_messages(
         context=context,
         student_name=user.full_name,
@@ -857,8 +940,9 @@ def _prepare_turn(
         conversation_memory=format_memory_for_prompt(mem),
         image_understanding_block=image_block,
         math_prompt_block=math_block,
+        web_block=web_block,
     )
-    return messages, _fallback_text(mode, textbook)
+    return messages, _fallback_text(mode, textbook), sources
 
 
 async def _start_turn(
@@ -892,7 +976,7 @@ async def _start_turn(
                     "\0STATUS:image_understood:"
                     f"{bundle.result.image_type}:{bundle.intent}:{bundle.result.confidence}"
                 )
-    messages, fallback = await asyncio.to_thread(
+    messages, fallback, sources = await asyncio.to_thread(
         _prepare_turn,
         db,
         user,
@@ -904,11 +988,12 @@ async def _start_turn(
         image_unclear=image_unclear,
         image_block=image_block,
         math_block=math_block,
+        voice_mode=voice_mode,
     )
     plan = plan_list_turn(query, conversation_history, voice_mode=voice_mode)
     if plan.prompt_block:
         messages[0]["content"] += f"\n\n{plan.prompt_block}"
-    return _Turn(query=query, messages=messages, overview=overview, fallback=fallback, plan=plan)
+    return _Turn(query=query, messages=messages, overview=overview, fallback=fallback, plan=plan, sources=sources)
 
 
 async def chat(
@@ -1022,6 +1107,10 @@ async def chat_stream(
     turn = turn_task.result()
     for s in statuses:
         yield s
+    if turn.sources:
+        import json as _json
+
+        yield "\0SOURCES:" + _json.dumps(turn.sources, ensure_ascii=False)
     messages = turn.messages
     parts: list[str] = []
     try:
@@ -1093,7 +1182,7 @@ if __name__ == "__main__":
     assert "Chapter stickiness" in _PRACTICE_PROMPT
     assert "step-by-step explanation" in _EXPLAIN_PROMPT or "mini-explanation" in _EXPLAIN_PROMPT
     for prompt in (_ASK_PROMPT, _PRACTICE_PROMPT, _EXPLAIN_PROMPT):
-        assert "Ask AI Tutor" in prompt
+        assert "Ask Learn Mastro" in prompt
         assert "TEXTBOOK CONTEXT" in prompt
     # Cold-start: short in-book words like "wit" must hit chapter titles.
     assert _title_match_score(_norm("What is wit?"), "Unit 1 - Wit and Wisdom") >= 2
