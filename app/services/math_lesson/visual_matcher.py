@@ -151,6 +151,8 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     (re.compile(r"\bcube\b(?!\s*root)", re.I), "mensuration-cube", 35),
     (re.compile(r"\b(transversal|parallel\s+lines?|corresponding)\b", re.I), "parallel-transversal", 85),
     (re.compile(r"\b(factori[sz]e|factori[sz]ation|x\s*[\^²2])\b", re.I), "factor-rectangle", 75),
+    # "factorise … using the rectangle model" is algebra, not a rectangle shape.
+    (re.compile(r"\bfactori[sz]\w*\b.*\brectangle|\brectangle\s+(?:model|method)\b", re.I), "factor-rectangle", 120),
     (re.compile(r"\b(polynomial|remainder\s+theorem)\b", re.I), "factor-rectangle", 65),
     (re.compile(r"\b((?:a\s*\+\s*b)\s*[\^²2]|algebra\s*tile|2ab)\b", re.I), "algebra-tiles", 85),
     (re.compile(r"\b(irrational|surd|rationali[sz]|sqrt|√|number\s*line)\b", re.I), "number-line", 75),
@@ -166,7 +168,29 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
         120,
     ),
     (re.compile(r"\b(pythagoras|hypotenuse)\b", re.I), "pythagoras", 85),
-    (re.compile(r"\b(quadrilateral|parallelogram|rhombus)\b", re.I), "quadrilateral-morph", 60),
+    (re.compile(r"\b(quadrilaterals?|parallelograms?|rhombus(?:es)?|rhombi|kites?|trapezi(?:um|ums|a)|trapezoids?)\b", re.I), "quadrilateral-morph", 60),
+    # A four-sided shape named in the question beats the triangle panels that "three angles"
+    # or "angle sum" would pick ("three angles of a quadrilateral are 90, 110, 70…").
+    (
+        re.compile(
+            r"^(?!.*\b(?:triangles?|area|perimeter)\b).*\b(quadrilaterals?|parallelograms?|rhombus(?:es)?|rhombi|kites?|"
+            r"trapezi(?:um|ums|a)|trapezoids?)\b",
+            re.I,
+        ),
+        "quadrilateral-morph",
+        120,
+    ),
+    # Properties of squares/rectangles (diagonals, opposite sides/angles) are about the shape,
+    # not its area or a 3D box.
+    (
+        re.compile(
+            r"\b(squares?|rectangles?)\b.*\b(diagonals?|opposite\s+(?:sides?|angles?)|propert(?:y|ies)|parallel)\b|"
+            r"\b(diagonals?|opposite\s+(?:sides?|angles?)|propert(?:y|ies))\b.*\b(squares?|rectangles?)\b",
+            re.I,
+        ),
+        "quadrilateral-morph",
+        130,
+    ),
     (re.compile(r"\b(compass|construction|perpendicular\s+bisector)\b", re.I), "geometry-construction", 80),
     (re.compile(r"\b(point|segment|ray)\b.*\b(line|geometry)\b|\belements\s+of\s+geometry\b", re.I), "geometry-basics", 75),
     # Cube solid vs cube root

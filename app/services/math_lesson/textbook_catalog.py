@@ -857,7 +857,11 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "Side lengths and angles change as vertices move.",
     ),
     (
-        re.compile(r"quadrilateral|parallelogram|rhombus|rectangle.*square|diagonal", re.I),
+        re.compile(
+            r"quadrilateral|parallelogram|rhomb(?:us|i)|\bkites?\b|trapezi(?:um|a)|trapezoid|"
+            r"rectangle.*square|diagonal",
+            re.I,
+        ),
         _quadrilateral_morph_spec,
         "Quadrilaterals",
         "Morph a quadrilateral by dragging corners.",

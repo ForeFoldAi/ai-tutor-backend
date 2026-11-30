@@ -115,7 +115,7 @@ Textbook rule:
 - Other enrolled chapters are still textbook topics. Do NOT call them out-of-book. Do NOT send the student to Ask Learn Mastro just because they named a different chapter.
 - DETECTED SCOPE follows their latest textbook question; do not refuse because it differs from an earlier chapter.
 - Informal wording and typos are fine (e.g. "explain me", "Delhi Sultane") — infer the intended textbook topic.
-- If TEXTBOOK CONTEXT is missing, empty, or the question is not a textbook topic (platform, account, general knowledge with no chapter), do NOT invent an answer from general knowledge.
+- If the question is not a textbook topic (platform, account, general knowledge with no chapter), do NOT invent an answer from general knowledge.
 - Only then reply briefly: this Quick Start mode is for textbook topics only, and ask them to open Ask Learn Mastro (free chat) for general / platform / out-of-book questions.
 
 Detect subject/topic from the question when possible. Do not ask them to pick a subject or chapter first.
@@ -123,6 +123,7 @@ Detect subject/topic from the question when possible. Do not ask them to pick a 
 Rules:
 - Age-appropriate for their grade.
 - Never invent enrollment data.
+- Any "because" you give must be a true reason, not just a neighbouring fact.
 """ + _LENGTH_STYLE + """
 STUDENT CONTEXT:
 {context}
@@ -146,13 +147,14 @@ When the student asks a concrete mathematical question / pastes a problem:
 
 When they only name a topic and ask to practice (no concrete problem yet):
 - Give ONE practice problem from TEXTBOOK CONTEXT and wait for their attempt.
-- After they answer, give brief feedback; give another problem only if they want more practice.
+- After they answer: if correct, say so briefly and why. If wrong, do NOT reveal the answer yet — say which step went wrong and give ONE hint, then let them try again. Show the full solution only after a second wrong try or when they ask for it.
+- Give another problem only if they want more practice.
 
 If they only ask a theory/topic question with no request to practice (e.g. "what is a fraction?"), answer briefly — do not invent practice problems unless they ask.
 
 Textbook rule (STRICT):
 - Problems must be grounded in TEXTBOOK CONTEXT below (and detected subject/chapter).
-- If TEXTBOOK CONTEXT is missing or the request is outside the textbook, do NOT invent problems from general knowledge.
+- If the request is outside their textbooks, do NOT invent problems from general knowledge.
 - In that case reply briefly: this mode is for textbook practice only, and ask them to open Ask Learn Mastro (free chat) for general / platform / out-of-book help.
 
 Chapter stickiness:
@@ -165,6 +167,10 @@ Detect subject/topic from the request when possible. Do not ask them to pick a s
 Rules:
 - Match difficulty to their grade.
 - Prefer short problems; one at a time when generating practice.
+- Design problems whose answers come out as whole numbers (or simple fractions) — e.g. angle ratios must divide the total exactly (2:3:4:6 for 360°, not 2:3:4:5).
+- "Harder" means more steps or combining two properties of the same chapter, never just awkward numbers.
+- Before grading, work the problem yourself step by step; if ANSWER CHECK is given, it is the truth.
+- Never assume working the student did not write ("you set the angles as 2x…").
 """ + _LENGTH_STYLE + """
 STUDENT CONTEXT:
 {context}
@@ -180,13 +186,15 @@ Do NOT give only a one-line definition — use a few short steps and one simple 
 
 Textbook rule (STRICT):
 - Explain ONLY using TEXTBOOK CONTEXT below (and detected subject/chapter).
-- If TEXTBOOK CONTEXT is missing or the topic is outside the textbook, do NOT invent a lesson from general knowledge.
+- If the topic is outside their textbooks, do NOT invent a lesson from general knowledge.
 - In that case reply briefly: this mode is for textbook explanations only, and ask them to open Ask Learn Mastro (free chat) for general / platform / out-of-book questions.
 
 Detect subject/topic from the request when possible. Do not ask them to pick a subject or chapter first.
 
 Rules:
 - Use short steps and simple wording for their grade.
+- When asked to explain a whole chapter, give one short line for EACH of its main ideas (e.g. for Quadrilaterals: angle sum, parallelogram, rectangle, rhombus, square, kite, trapezium) rather than going deep on two.
+- Every reason you give must be mathematically true (e.g. a rhombus's diagonals are perpendicular because all its sides are equal — not because the diagonals bisect each other, which every parallelogram's do).
 """ + _LENGTH_STYLE + """
 STUDENT CONTEXT:
 {context}
@@ -488,6 +496,31 @@ def _chapter_from_doc_meta(subj, meta: dict):
     return None
 
 
+# Request wording, not topic: "give me a problem on parallelograms" is about parallelograms.
+_REQUEST_FILLER = frozenset(
+    "give me a an the on of in for to about some one another more please pls can could you i want "
+    "practice problem problems question questions sum sums exercise exercises quiz test explain "
+    "tell teach show what is are how why topic chapter lesson simple easy hard new next".split()
+)
+
+
+def _topic_terms(q: str) -> list[str]:
+    words = re.findall(r"[a-z][a-z\-]{2,}", (q or "").lower())
+    out = []
+    for w in words:
+        if w in _REQUEST_FILLER:
+            continue
+        stem = w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith("ss") else w
+        if stem not in out:
+            out.append(stem)
+    return out
+
+
+def _topic_hits(terms: list[str], text: str) -> int:
+    low = (text or "").lower()
+    return sum(1 for t in terms if re.search(rf"\b{re.escape(t)}", low))
+
+
 def _scope_from_enrolled_content(overview, q: str) -> dict:
     """
     When title match fails, search enrolled subject collections and pick the
@@ -506,14 +539,27 @@ def _scope_from_enrolled_content(overview, q: str) -> dict:
     best_ch = None
 
     def _search(subj):
+        from app.services.chapter_collection import resolve_chat_collection
+
         board = getattr(subj.board, "value", str(subj.board))
         class_level = getattr(subj.class_level, "value", str(subj.class_level))
-        collection = f"{board}_{class_level}_{subj.subject_name}".replace(" ", "_")
+        plain = f"{board}_{class_level}_{subj.subject_name}".replace(" ", "_")
+        names = [plain]
         try:
-            return retrieve_from_collection(q, collection_name=collection, chapter_ids=None, k=6)
+            resolved = resolve_chat_collection(
+                board, class_level, subj.subject_name, [str(c.id) for c in subj.chapters[:1]]
+            )
+            if resolved and resolved != plain:
+                names.append(resolved)  # the subject's uploads live under another collection
         except Exception:
-            logger.warning("assistant scope search failed for %s", collection, exc_info=True)
-            return []
+            pass
+        docs: list = []
+        for collection in names:
+            try:
+                docs += retrieve_from_collection(q, collection_name=collection, chapter_ids=None, k=10) or []
+            except Exception:
+                logger.warning("assistant scope search failed for %s", collection, exc_info=True)
+        return docs
 
     subjects = [s for s in _named_subjects(overview.subjects, q) if s.chapters]
     if not subjects:
@@ -521,6 +567,10 @@ def _scope_from_enrolled_content(overview, q: str) -> dict:
     with ThreadPoolExecutor(max_workers=min(4, len(subjects))) as pool:
         results = list(pool.map(_search, subjects))
 
+    # A chapter that keeps coming back across the hits beats one lucky chunk: "a problem on
+    # parallelograms" hit one Area chunk hardest, but Quadrilaterals has many on-topic chunks.
+    terms = _topic_terms(q)
+    totals: dict[int, list] = {}
     for subj, docs in zip(subjects, results):
         for doc in docs or []:
             meta = getattr(doc, "metadata", None) or {}
@@ -528,12 +578,19 @@ def _scope_from_enrolled_content(overview, q: str) -> dict:
             if ch is None:
                 continue
             text = getattr(doc, "page_content", None) or str(doc) or ""
-            score = keyword_match_score(q, text)
-            score += _title_match_score(q, ch.chapter or ch.file_name or "", ch.file_name or "")
-            if score > best_score:
-                best_score = score
-                best_subj = subj
-                best_ch = ch
+            hit = _topic_hits(terms, text) if terms else keyword_match_score(q, text)
+            if hit <= 0:
+                continue
+            row = totals.setdefault(id(ch), [subj, ch, 0, 0])
+            row[2] = max(row[2], hit)
+            row[3] += 1
+    for subj, ch, top, count in totals.values():
+        score = top + min(count, 10) - 1
+        score += _title_match_score(q, ch.chapter or ch.file_name or "", ch.file_name or "")
+        if score > best_score:
+            best_score = score
+            best_subj = subj
+            best_ch = ch
 
     # ponytail: need at least one real keyword hit so empty/noisy collections don't pick randomly
     if best_score < 2 or best_subj is None or best_ch is None:
@@ -553,6 +610,25 @@ _PLATFORM_QUERY_RE = re.compile(
     r")\b",
     re.I,
 )
+
+
+def _latest_history_match(overview, recent_hist, mem) -> tuple[int, object | None, object | None]:
+    """Chapter of the most recent user turn that names one. Matching the whole history as one
+    blob let an older chapter win: after "3. A Story of Numbers" then "4. Quadrilaterals",
+    the follow-up "is it 75 degrees?" went back to chapter 3."""
+    for turn in reversed(recent_hist or []):
+        if (turn.get("role") or "").strip() != "user":
+            continue
+        q = _norm(turn.get("content") or "")
+        if not q:
+            continue
+        score, subj, ch = _best_learning_match(overview, q)
+        if ch is not None and score >= 4:
+            return score, subj, ch
+    if mem is not None and getattr(mem, "topics_discussed", None):
+        q = _norm(" ".join(mem.topics_discussed[:4]))
+        return _best_learning_match(overview, q)
+    return 0, None, None
 
 
 def detect_learning_scope(
@@ -589,10 +665,7 @@ def detect_learning_scope(
     # ponytail: practice/ask/explain follow-ups keep the chapter from earlier turns
     # so a typo like "preposition" does not jump to an English grammar chapter.
     if mode in _TEXTBOOK_MODES and recent_hist:
-        q_hist = _scope_query_text("", recent_hist)
-        if mem.topics_discussed:
-            q_hist = _norm(f"{q_hist} {' '.join(mem.topics_discussed[:4])}")
-        hist_score, hist_subj, hist_ch = _best_learning_match(overview, q_hist)
+        hist_score, hist_subj, hist_ch = _latest_history_match(overview, recent_hist, mem)
         if hist_ch is not None and hist_score >= 4:
             q_cur = _norm(query or "")
             cur_score, cur_subj, cur_ch = _best_learning_match(overview, q_cur)
@@ -644,6 +717,69 @@ def _format_detected(scope: dict) -> str:
     return "\n".join(lines)
 
 
+def _chapter_text_fallback(collection: str, chapter_id: str, chapter_name: str, query: str) -> list:
+    """Semantic search came back empty (or the embedding model is down): read the chapter's
+    stored chunks and keep the ones sharing the most words with the question."""
+    try:
+        from app.services.query_match import keyword_match_score
+        from app.services.vector_service import fetch_chapter_chunks
+
+        chunks = fetch_chapter_chunks(collection, [chapter_id], chapter_names=[chapter_name], limit=300)
+    except Exception:
+        logger.warning("assistant chapter-text fallback failed (chapter=%s)", chapter_id, exc_info=True)
+        return []
+    scored = []
+    for i, doc in enumerate(chunks or []):
+        text = getattr(doc, "page_content", None) or ""
+        if len(text.strip()) < 80:
+            continue
+        scored.append((keyword_match_score(query, text), -i, doc))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    if scored and scored[0][0] <= 0:
+        # Nothing matched ("give me a problem on this chapter"): the chapter's opening teaches its core idea.
+        scored.sort(key=lambda x: x[1], reverse=True)
+    return [d for _, _, d in scored[:ASSISTANT_RAG_CHUNKS]]
+
+
+_WHOLE_CHAPTER_RE = re.compile(
+    r"\b(?:step\s+by\s+step|main\s+ideas?|overview|whole\s+chapter|important\s+to\s+know|summar\w*|"
+    r"key\s+points|what\s+is\s+(?:this\s+)?chapter\s+about|revise|revision)\b",
+    re.I,
+)
+_SKIP_SECTION_RE = re.compile(r"^(?:figure\s+it\s+out|summary|page\s+no\.?.*|try\s+these|exercises?)$", re.I)
+
+
+def _chapter_outline(collection: str, chapter_id: str, chapter_name: str) -> str:
+    """Section titles in book order, for "explain the chapter"
+    requests — search alone returned two sections, so the overview skipped rhombus, kite and
+    trapezium."""
+    try:
+        from app.services.vector_service import fetch_chapter_chunks
+
+        chunks = fetch_chapter_chunks(collection, [chapter_id], chapter_names=[chapter_name], limit=300)
+    except Exception:
+        logger.warning("assistant chapter outline failed (chapter=%s)", chapter_id, exc_info=True)
+        return ""
+    title_key = re.sub(r"[^a-z]", "", re.sub(r"^\s*\d+\.?\s*", "", chapter_name.lower()))
+    sections: list[str] = []
+    for doc in chunks or []:
+        meta = getattr(doc, "metadata", None) or {}
+        raw = re.sub(r"[\x00-\x1f]", "", str(meta.get("section_title") or meta.get("section") or "")).strip()
+        words = raw.split()
+        half = len(words) // 2
+        if half and words[:half] == words[half:]:
+            raw = " ".join(words[:half])  # "Figure it Out Figure it Out"
+        key = re.sub(r"[^a-z]", "", raw.lower())
+        if not raw or _SKIP_SECTION_RE.match(raw) or key == title_key or raw in sections:
+            continue
+        sections.append(raw)
+    if not sections:
+        return ""
+    # The book's "Summary" pages can be true/false exercises ("Isosceles trapeziums are
+    # parallelograms"), so only the section titles go in — never its statements as facts.
+    return "CHAPTER OUTLINE (sections in book order — cover each main idea briefly): " + "; ".join(sections[:14])
+
+
 def _textbook_snippets(
     scope: dict,
     query: str,
@@ -670,18 +806,32 @@ def _textbook_snippets(
         context_q = _scope_query_text(rag_query, recent_hist)
         rag_query = f"{chapter} {context_q}".strip() if chapter else context_q
     try:
+        from app.services.chapter_collection import resolve_chat_collection
         from app.services.section_retrieval import retrieve_for_tutor_query
 
-        collection = f"{board}_{class_level}_{subject_name}".replace(" ", "_")
-        docs, _scope, _instr = retrieve_for_tutor_query(
-            rag_query,
-            collection_name=collection,
-            chapter_ids=[str(chapter_id)],
-            chapter_names=[scope.get("chapter_name") or ""],
-        )
+        # The chapter's own collection (uploads can live under a differently named one than
+        # "{board}_{class}_{subject}") — a wrong name silently returned nothing, and the
+        # student got "I could not find the textbook content for Quadrilaterals".
+        collection = resolve_chat_collection(board, class_level, subject_name, [str(chapter_id)])
+        try:
+            docs, _scope, _instr = retrieve_for_tutor_query(
+                rag_query,
+                collection_name=collection,
+                chapter_ids=[str(chapter_id)],
+                chapter_names=[scope.get("chapter_name") or ""],
+            )
+        except Exception:
+            logger.warning("assistant semantic retrieval failed; using chapter text", exc_info=True)
+            docs = []
+        if not docs:
+            docs = _chapter_text_fallback(collection, str(chapter_id), scope.get("chapter_name") or "", rag_query)
         if not docs:
             return ""
         bits: list[str] = []
+        if mode in ("explain", "ask") and _WHOLE_CHAPTER_RE.search(query or ""):
+            outline = _chapter_outline(collection, str(chapter_id), scope.get("chapter_name") or "")
+            if outline:
+                bits.append(outline)
         for doc in docs[:ASSISTANT_RAG_CHUNKS]:
             text = (getattr(doc, "page_content", None) or str(doc) or "").strip()
             if text:
@@ -695,7 +845,7 @@ def _textbook_snippets(
             )
         else:
             header = (
-                "TEXTBOOK CONTEXT (use ONLY this material; if missing, redirect to Ask Learn Mastro (free chat)):\n"
+                "TEXTBOOK CONTEXT (from the student's chapter — base problems and explanations on this material):\n"
             )
         return header + "\n---\n".join(bits)
     except Exception:
@@ -755,7 +905,10 @@ def _build_messages(
     else:
         textbook_block = (
             "TEXTBOOK CONTEXT:\n- None retrieved for this turn. "
-            "Do not invent textbook content, and never answer from a different subject. "
+            "If DETECTED SCOPE names a chapter, still help with that chapter's topic using standard "
+            "grade-level knowledge of it (problems and explanations stay on that chapter), and never "
+            "mention retrieval, loading or anything technical. "
+            "Do not invent textbook page or figure details, and never answer from a different subject. "
             "If DETECTED SCOPE names a subject but no chapter, say you couldn't find that "
             "chapter in their book for that subject and list its chapter titles from STUDENT CONTEXT "
             "so they can pick one. Otherwise tell the student to use Ask Learn Mastro (free chat) "
@@ -799,29 +952,40 @@ def mode_suggested_prompts(db: Session, user: User, agent_mode: str, *, overview
         return build_suggested_prompts(db, user, overview=overview)
     if overview is None:
         overview = learning_service.get_overview(db, user)
-    subject = overview.subjects[0].subject_name if overview.subjects else "your subject"
-    chapter = None
-    if overview.continue_learning and overview.continue_learning.chapter_name:
-        chapter = overview.continue_learning.chapter_name
-    elif overview.subjects and overview.subjects[0].chapters:
-        ch = overview.subjects[0].chapters[0]
-        chapter = ch.chapter or ch.file_name
-    topic = chapter or subject
+    # The chips must name a chapter together with ITS subject: "What does English - Poorvi say
+    # about this chapter?" sat next to a Quadrilaterals chip because the first subject was used.
+    cl = overview.continue_learning
+    subject = cl.subject_name if cl else (overview.subjects[0].subject_name if overview.subjects else "")
+    chapter = (cl.chapter_name or cl.file_name) if cl else None
+    if not chapter:
+        for subj in overview.subjects:
+            if subj.chapters:
+                subject = subj.subject_name
+                chapter = subj.chapters[0].chapter or subj.chapters[0].file_name
+                break
+    topic = chapter or subject or "your textbook"
+    # A second chapter from another subject, so the chips show the mode covers every book.
+    other = ""
+    for subj in overview.subjects:
+        if subj.subject_name != subject and subj.chapters:
+            other_ch = subj.chapters[0].chapter or subj.chapters[0].file_name
+            other = f"{other_ch} ({subj.subject_name})" if other_ch else ""
+            break
     if mode == "ask":
-        return [
+        return [p for p in (
             f"What is important to know about {topic}?",
-            f"What does {subject} say about this chapter?",
+            f"What is {other} about?" if other else "",
             f"Quick question about {topic}",
-        ][:6]
+        ) if p][:6]
     if mode == "practice":
-        return [
+        return [p for p in (
             f"Give me a practice problem on {topic}",
-            f"Quiz me on {subject}",
             "Give me an easy problem first",
-        ][:6]
+            f"Quiz me on {other}" if other else "",
+        ) if p][:6]
     return [
         f"Explain {topic} step by step",
-        f"Explain the main ideas of {subject}",
+        f"Explain the main ideas of {other}" if other else f"Explain the key terms in {topic}",
         "Explain with a simple example",
     ][:6]
 
@@ -902,6 +1066,14 @@ def _prepare_turn(
         context=textbook,
         conversation_history=recent_hist,
     )
+    # Practice: check the student's number against an exactly computed answer before the
+    # model grades it (it marked 85° correct for 360 − (80 + 95 + 110) = 75°).
+    if mode == "practice":
+        from app.services.practice_check import answer_check_block
+
+        check = answer_check_block(query, recent_hist)
+        if check:
+            math_block = f"{math_block}\n\n{check}".strip()
     # Free mode only: recent / changing facts come from a live web search (off without a key).
     # Factual "who/what/when" questions also get encyclopedia notes (free, no key): the model's
     # memory got "Who was Gandhi's guru?" wrong, and the textbook never says "guru".
