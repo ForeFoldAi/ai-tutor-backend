@@ -535,9 +535,36 @@ def finalize_math_answer(
 _SEEDABLE = {"pythagoras": ("a", "b")}
 
 
+_QUAD_SHAPES = (
+    ("Kite", r"kites?"),
+    ("Trapezium", r"trapezi(?:um|ums|a)|trapezoids?"),
+    ("Rhombus", r"rhombus(?:es)?|rhombi"),
+    ("Square", r"squares?"),
+    ("Rectangle", r"rectangles?"),
+    ("Parallelogram", r"parallelograms?"),
+)
+
+
+def _quad_shape_from_question(query: str) -> str:
+    """The shape the question is about: the first one it names ("is every square a rhombus?" -> Square)."""
+    best = ("", 10**9)
+    for name, pat in _QUAD_SHAPES:
+        m = re.search(rf"\b(?:{pat})\b", query or "", re.I)
+        if m and m.start() < best[1]:
+            best = (name, m.start())
+    return best[0]
+
+
 def _seed_sliders_from_question(lesson: dict[str, Any] | None, query: str) -> dict[str, Any] | None:
     """Open the panel on the student's own numbers ("sides 6 cm and 8 cm" -> a=6, b=8)."""
     viz = (lesson or {}).get("visualization") or {}
+    if viz.get("visualizationType") == "quadrilateral-morph":
+        shape = _quad_shape_from_question(query)
+        if shape:
+            viz["initialShape"] = shape
+        if re.search(r"\bdiagonals?\b", query or "", re.I):
+            viz["showDiagonals"] = True
+        return lesson
     ids = _SEEDABLE.get(str(viz.get("visualizationType") or ""))
     if not ids:
         return lesson

@@ -71,6 +71,44 @@ _LINK_PHRASE = "You can visit the provided link for more information."
 _CODE_PHRASE = "There is a code example here."
 
 
+# Unit abbreviations the Indian English voices spell out letter by letter
+# ("500 mL" -> "500 em el", "5 kL" -> "kay el", "1 lt" -> "el tee"). NCERT writes "mL".
+_LENGTH_UNITS = {"mm": "millimetre", "cm": "centimetre", "m": "metre", "km": "kilometre"}
+_VOLUME_UNITS = {"ml": "millilitre", "cl": "centilitre", "dl": "decilitre", "kl": "kilolitre",
+                 "lt": "litre", "ltr": "litre", "ltrs": "litre", "lts": "litre"}
+_NUM = r"(\d+(?:[.,]\d+)?)"
+_POWER_UNIT_RE = re.compile(
+    r"(?:" + _NUM + r"[ \t]*)?\b(mm|cm|km|m)(?:[ \t]*(?:\^\{?([23])\}?|([²³]))(?![\w²³])|[ \t]+(squared|cubed)\b)"
+)
+_SQ_UNIT_RE = re.compile(r"(?:" + _NUM + r"[ \t]*)?\bsq\.?[ \t]*(mm|cm|km|m)\b", re.I)
+_VOLUME_RE = re.compile(_NUM + r"[ \t]*(mL|ml|cL|cl|dL|dl|kL|kl|ltrs?|lts?)\b")
+
+
+def _unit_word(n: str | None, word: str) -> str:
+    one = n is not None and re.fullmatch(r"0*1(?:[.,]0+)?", n) is not None
+    return f"{n} {word}" if one else f"{n} {word}s" if n else f"{word}s"
+
+
+def _units_to_speech(text: str) -> str:
+    def power(m: re.Match[str]) -> str:
+        n, unit = m.group(1), m.group(2)
+        if n is None and unit == "m":
+            return m.group(0)  # bare m² is usually algebra (m squared), not square metres
+        exp = m.group(3) or {"²": "2", "³": "3", "squared": "2", "cubed": "3"}[m.group(4) or m.group(5)]
+        prefix = "square" if exp == "2" else "cubic"
+        return _unit_word(n, f"{prefix} {_LENGTH_UNITS[unit]}")
+
+    def square(m: re.Match[str]) -> str:
+        return _unit_word(m.group(1), f"square {_LENGTH_UNITS[m.group(2).lower()]}")
+
+    def volume(m: re.Match[str]) -> str:
+        return _unit_word(m.group(1), _VOLUME_UNITS[m.group(2).lower()])
+
+    text = _POWER_UNIT_RE.sub(power, text)
+    text = _SQ_UNIT_RE.sub(square, text)
+    return _VOLUME_RE.sub(volume, text)
+
+
 def _strip_latex_for_speech(text: str) -> str:
     from app.services.math_speech import math_to_speech
 
@@ -187,6 +225,7 @@ def sanitize_for_tts(text: str) -> str:
     t = _strip_figure_page_metadata(t)
     t = _strip_markdown_structure(t)
     t = _strip_emphasis(t)
+    t = _units_to_speech(t)
     t = _strip_latex_for_speech(t)
     t = _lists_to_sentences(t)
     t = _normalize_whitespace_and_punctuation(t)

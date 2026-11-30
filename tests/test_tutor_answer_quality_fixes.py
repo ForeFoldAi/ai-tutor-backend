@@ -323,3 +323,114 @@ def test_question_topic_beats_models_lab_pick():
         class_level="CLASS_8", subject_name="Science", allow_llm_pass2=False,
     )
     assert exp["experiment"]["experimentType"] == "states-of-matter-lab"
+
+
+# --- Quadrilaterals / voice / Quick Start fixes (2026-11-30) ---
+
+
+def test_tts_speaks_unit_abbreviations():
+    from app.services.tts_sanitize import sanitize_for_tts as f
+
+    assert f("It holds 2 L and 500 mL.") == "It holds 2 L and 500 millilitres."
+    assert f("Pour 1 mL now") == "Pour 1 millilitre now"
+    assert "5 kilolitres" in f("5 kL of water")
+    assert f("1 lt") == "1 litre"
+    assert "24 square centimetres" in f("Area is 24 cm².")
+    assert "1000 cubic centimetres" in f("Volume 1000 cm³")
+    assert "4 square centimetres" in f("4 sq. cm")
+    # Algebra stays algebra.
+    assert f("m² + n²") == "m squared + n squared"
+
+
+def test_quadrilateral_questions_get_quadrilateral_panel():
+    from app.services.math_lesson.service import finalize_math_answer
+
+    cases = {
+        "What is a kite?": "Kite",
+        "Explain the diagonals of a rectangle": "Rectangle",
+        "Three angles of a quadrilateral are 90, 110 and 70 degrees. Find the fourth angle.": None,
+        "What is a trapezium?": "Trapezium",
+    }
+    for q, shape in cases.items():
+        _, lesson = finalize_math_answer(
+            "A four-sided shape.", q, class_level="CLASS_8", subject_name="Mathematics - I", allow_llm_pass2=False
+        )
+        viz = (lesson or {}).get("visualization") or {}
+        assert viz.get("visualizationType") == "quadrilateral-morph", q
+        if shape:
+            assert viz.get("initialShape") == shape, q
+    _, lesson = finalize_math_answer(
+        "They are equal.", "Explain the diagonals of a rectangle", class_level="CLASS_8",
+        subject_name="Mathematics - I", allow_llm_pass2=False,
+    )
+    assert lesson["visualization"]["showDiagonals"] is True
+
+
+def test_assistant_topic_terms_ignore_request_words():
+    from app.modules.student_assistant.service import _topic_hits, _topic_terms
+
+    assert _topic_terms("give me a problem on parallelograms") == ["parallelogram"]
+    assert _topic_hits(["parallelogram"], "In a parallelogram ABCD, opposite sides…") == 1
+
+
+def test_assistant_scope_follows_latest_chapter_in_history():
+    from types import SimpleNamespace as NS
+
+    from app.modules.student_assistant import service as svc
+
+    ch3 = NS(id=1, chapter="3. A Story of Numbers", file_name="")
+    ch4 = NS(id=2, chapter="4. Quadrilaterals", file_name="")
+    overview = NS(subjects=[NS(subject_name="Mathematics - I", chapters=[ch3, ch4], board="CBSE", class_level="CLASS_8")])
+    hist = [
+        {"role": "user", "content": "Give me a practice problem on 3. A Story of Numbers"},
+        {"role": "assistant", "content": "…"},
+        {"role": "user", "content": "Give me a practice problem on 4. Quadrilaterals"},
+        {"role": "assistant", "content": "…"},
+    ]
+    _, _, ch = svc._latest_history_match(overview, hist, None)
+    assert ch is ch4
+
+
+def test_practice_prompt_hints_before_revealing():
+    from app.modules.student_assistant.service import _PRACTICE_PROMPT
+
+    assert "do NOT reveal the answer yet" in _PRACTICE_PROMPT
+
+
+def test_image_select_flags_exercise_figures():
+    from app.services.image_service.llm_image_select import _candidate_lines
+
+    line = _candidate_lines([{"figure_number": "", "caption": "Diagram: If not, what is the correct relation (i) What is"}])
+    assert "exercise=true" in line
+
+
+def test_practice_answer_check_evaluates_exactly():
+    from app.services.practice_check import safe_eval, student_numbers
+
+    assert safe_eval("360-(80+95+110)") == 75
+    assert safe_eval("__import__('os').system('x')") is None
+    assert safe_eval("sqrt(6**2+8**2)") == 10
+    assert student_numbers("is it 85 degrees?") == [85.0]
+    assert student_numbers("give me 2 more") == []
+
+
+def test_practice_answer_check_block(monkeypatch):
+    from app.services import llm_client, practice_check
+
+    monkeypatch.setattr(llm_client, "complete_sync", lambda *a, **k: '{"expressions": ["360-(80+95+110)"], "unit": "°"}')
+    hist = [{"role": "assistant", "content": "Three angles are 80°, 95° and 110°. Find the fourth angle."}]
+    block = practice_check.answer_check_block("is it 85 degrees?", hist)
+    assert "75°" in block and "is WRONG" in block
+    assert "is CORRECT" in practice_check.answer_check_block("75", hist)
+
+
+def test_practice_answer_check_multi_value(monkeypatch):
+    from app.services import llm_client, practice_check
+
+    monkeypatch.setattr(
+        llm_client, "complete_sync",
+        lambda *a, **k: '{"expressions": ["2*360/12", "3*360/12", "4*360/12", "3*360/12"], "unit": "°"}',
+    )
+    hist = [{"role": "assistant", "content": "Angles are in the ratio 2 : 3 : 4 : 3. Find each angle."}]
+    assert "NOT all correct" in practice_check.answer_check_block("60, 90, 120 and 100", hist)
+    assert "all CORRECT" in practice_check.answer_check_block("60, 90, 120, 90", hist)

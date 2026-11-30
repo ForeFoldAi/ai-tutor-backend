@@ -31,7 +31,38 @@ over caption/title/context, which are sometimes paired with the wrong image. A c
 Return ONLY JSON: {"ids":["0","2"],"confidence":0.0}
 ids = candidate index strings (0-based), best first. confidence 0-1 for the whole set.
 If nothing clearly fits, return {"ids":[],"confidence":0.0}.
+A candidate marked exercise=true belongs to a practice question in the book (e.g. a rectangle
+PAIR next to a square for a "find the angle" exercise). It fits only when the answer works that
+same exercise — never as an illustration of a definition or concept.
+caption_garbled=true means the caption is garbled text scraped from around the figure: it hints at the
+topic but may describe neighbouring text, so prefer seen/visual/context, and never pick such a
+candidate on page or chapter alone.
 """
+
+# Practice / exercise wording around a figure ("Figure it Out", "Find the …", "(i) What is …").
+_EXERCISE_CTX_RE = re.compile(
+    r"\b(?:figure\s+it\s+out|exercises?|try\s+these|answer\s+the\s+following|"
+    r"find\s+the\s+(?:value|measure|missing|angle|length)|what\s+is\s+the\s+(?:measure|length)|"
+    r"is\s+it\s+possible|can\s+you\s+(?:find|draw)|if\s+not,\s+what)\b|\(\s*(?:i|ii|iii|iv)\s*\)",
+    re.I,
+)
+
+
+def _is_exercise_figure(c: dict) -> bool:
+    text = " ".join(str(c.get(k) or "") for k in ("figure_context", "caption", "section_title", "title"))
+    return bool(_EXERCISE_CTX_RE.search(text))
+
+
+def _ocr_caption(c: dict) -> bool:
+    """True when the caption is garbled OCR text rather than a real caption."""
+    if (c.get("caption_source") or "") in ("vision", "vlm"):
+        return False
+    try:
+        from app.services.image_service.caption_search import caption_looks_broken
+
+        return caption_looks_broken(c.get("caption") or c.get("title") or "", c.get("chapter"))
+    except Exception:
+        return False
 
 _CONTEXT_NOISE_RE = re.compile(r"^\s*(?:chapter\b[^\n]*|CHAPTER)\s*$", re.I | re.M)
 # A "figure" the vision model sees as text is a mis-extracted page fragment; captions on such
@@ -94,6 +125,10 @@ def _candidate_lines(candidates: list[dict]) -> str:
         kind = c.get("content_kind") or ""
         page = c.get("page")
         line = f'{i}: figure={fig!r} page={page} kind={kind!r}'
+        if _is_exercise_figure(c):
+            line += " exercise=true"
+        if _ocr_caption(c):
+            line += " caption_garbled=true"
         seen = _clip(c.get("_seen"), 220)
         if seen:
             line += f" seen={seen!r}"
