@@ -434,3 +434,42 @@ def test_practice_answer_check_multi_value(monkeypatch):
     hist = [{"role": "assistant", "content": "Angles are in the ratio 2 : 3 : 4 : 3. Find each angle."}]
     assert "NOT all correct" in practice_check.answer_check_block("60, 90, 120 and 100", hist)
     assert "all CORRECT" in practice_check.answer_check_block("60, 90, 120, 90", hist)
+
+
+def test_prompt_budget_keeps_latest_turns():
+    from app.services.chat_service.llm import fit_prompt_budget
+
+    msgs = [
+        {"role": "system", "content": "S" * 15000},
+        {"role": "user", "content": "old question " * 100},
+        {"role": "assistant", "content": "old answer " * 100},
+        {"role": "user", "content": "Give me a word problem on squares"},
+        {"role": "assistant", "content": "A square garden has a side of 7 metres. How much fencing?"},
+        {"role": "user", "content": "CHAPTER CONTEXT (use this first):\n" + "x " * 3000 + "\nSTUDENT'S QUESTION:\nexplain with the formula"},
+    ]
+    out = fit_prompt_budget(msgs, 18000)
+    text = " ".join(m["content"] for m in out)
+    assert "square garden has a side of 7 metres" in text
+    assert "explain with the formula" in text
+
+
+def test_voice_maths_answer_layout():
+    from app.services.math_lesson.worked_solution import display_text, normalize_worked_solution, wants_layout
+
+    board = normalize_worked_solution({
+        "title": "Perimeter of a square", "formula": "P = 4 × s",
+        "given": [{"label": "side s", "value": "5 m"}],
+        "steps": [{"text": "Put s = 5 in the formula", "show": "P = 4 × 5", "expression": "4*5", "unit": "m"}],
+        "reveal_answer": True,
+    })
+    assert board["steps"][0]["result"] == "20 m"
+    text = display_text(
+        "No worries. Let's use the formula. Perimeter equals 4 times the side. Your side is 5 meters. "
+        "So, 4 times 5 is 20. The fencing needed is 20 meters. Simple, right?",
+        board,
+    )
+    assert "**Formula:** P = 4 × s" in text and "**Given:** side s = 5 m" in text
+    assert "P = 4 × 5 = **20 m**" in text and "**Answer:** The fencing needed is **20 meters**." in text
+    assert text.startswith("No worries. Let's use the formula.") and text.endswith("Simple, right?")
+    assert wants_layout("Can you explain me with the formula?")
+    assert not wants_layout("Give me a word problem on the perimeter of a square.")

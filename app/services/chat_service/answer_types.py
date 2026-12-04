@@ -13,7 +13,22 @@ _GREETING_PATTERNS = re.compile(
     r"nice to meet|greet|thanks|thank you|bye|goodbye|see you|ok|okay|"
     r"cool|awesome|great|good|fine|i('m| am) (good|fine|ok|bored|tired|happy|sad)|"
     r"can you help|are you (there|ready|a bot|ai|real)|"
-    r"what('s| is) your name|who are you|what are you)\b",
+    r"what('s| is) your name|who are you|what are you|"
+    r"who (built|created|made|developed|designed) you|"
+    r"who (is|are) your (creator|maker|builder|developer)|"
+    r"which company (built|created|made) you)\b",
+    re.I,
+)
+
+# Identity / builder questions may appear mid-utterance (STT: "Understood who built you").
+_IDENTITY_ASK_RE = re.compile(
+    r"\b(?:"
+    r"what(?:'s| is)\s+your\s+name|"
+    r"who are you|what are you(?: called)?|"
+    r"who\s+(?:built|created|made|developed|designed)\s+you|"
+    r"who\s+(?:is|are)\s+your\s+(?:creator|maker|builder|developer)|"
+    r"which\s+company\s+(?:built|created|made)\s+you"
+    r")\b",
     re.I,
 )
 
@@ -114,7 +129,9 @@ _FACTUAL_LIST_PATTERNS = re.compile(
 
 def detect_answer_type(query: str) -> str:
     q = query.strip()
-    # Greetings and casual chat get a warm-but-brief tutor reply
+    # Greetings, identity, and casual chat get a warm-but-brief tutor reply
+    if _IDENTITY_ASK_RE.search(q) and len(q.split()) <= 16:
+        return "greeting"
     if _GREETING_PATTERNS.match(q) and len(q.split()) <= 10:
         return "greeting"
     if _EXAM_PATTERNS.search(q):
@@ -617,8 +634,10 @@ _ANSWER_INSTRUCTIONS: dict[str, str] = {
         "use a simple analogy, and end with ONE check question to confirm they follow."
     ),
     "greeting": (
-        "The student is greeting or making small talk. Reply WARMLY and BRIEFLY "
-        "(2-3 sentences max) in a friendly teacher tone. "
+        "The student is greeting, making small talk, or asking who you are / who built you. "
+        "Reply WARMLY and BRIEFLY (2-3 sentences max) in a friendly teacher tone. "
+        "If they ask who you are, who built/created/made you, or your name: say you are "
+        "Learn Mastro, an AI tutor built by Forefold AI. Never say Google, OpenAI, or another company. "
         "If conversation history shows you were already teaching, briefly acknowledge "
         "and offer a next step on that topic — do NOT say 'Welcome back' or restart "
         "with 'What would you like to learn today?'. "

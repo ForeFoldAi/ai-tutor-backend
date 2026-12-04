@@ -1164,7 +1164,7 @@ def _list_images(db: Session, upload_ids: list[int]) -> list[TextbookImage]:
         return []
     # Decorative rows (QR codes, banners, recurring mascots/margin art, admin-hidden) never
     # reach students.
-    return list(
+    rows = list(
         db.scalars(
             select(TextbookImage).where(
                 TextbookImage.textbook_upload_id.in_(upload_ids),
@@ -1172,6 +1172,10 @@ def _list_images(db: Session, upload_ids: list[int]) -> list[TextbookImage]:
             )
         ).all()
     )
+    # Safety net for chrome not yet backfilled as decorative (caption-only; no I/O).
+    from app.services.image_service.junk_figure_filter import is_page_chrome_textbook_image
+
+    return [im for im in rows if not is_page_chrome_textbook_image(im)]
 
 
 def _attach_upload_refs(

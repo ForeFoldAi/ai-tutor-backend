@@ -448,6 +448,10 @@ def _sound(class_level: str) -> dict:
     )
 
 
+def _force_pressure(class_level: str) -> dict:
+    return {"experimentType": "force-pressure-lab", "title": "Force & Pressure"}
+
+
 def _force_motion(class_level: str) -> dict:
     return _exp(
         "force-motion",
@@ -540,24 +544,45 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
     (re.compile(r"\b(refract\w*|bending\s+of\s+light|prism|lens(?:es)?|convex|concave|focal|magnif\w*|image\s+formation|forms?\s+an?\s+image)\b", re.I), _refraction, "Refraction", "Light bending in water or glass.", "Light slows in denser media."),
     (re.compile(r"\b(acid|base|alkali|ph\s*indicator|litmus|neutrali[sz])\b", re.I), _acids_bases, "Acids & Bases", "Watch colour change with pH.", "pH measures acidity."),
     (re.compile(r"\b(chemical\s+reaction|burning|combustion|magnesium|bond|react)\b", re.I), _chemical_reaction, "Chemical Reactions", "Particle-level bond changes.", "Reactants form new products."),
-    (re.compile(r"\b(solid|liquid|gas|states?\s+of\s+matter|melting|boiling|freezing|particles?|particulate|diffusion|interparticle)\b", re.I), _states_of_matter, "States of Matter", "See molecules speed up or slow down.", "Temperature changes kinetic energy."),
+    (
+        re.compile(
+            r"\b(states?\s+of\s+matter|melting|boiling|freezing|particulate|diffusion|interparticle|"
+            r"solid|liquid|gas|"
+            r"particles?\s+(?:in|of|move|moving|vibrate|arrangement))\b",
+            re.I,
+        ),
+        _states_of_matter,
+        "States of Matter",
+        "See molecules speed up or slow down.",
+        "Temperature changes kinetic energy.",
+    ),
     (re.compile(r"\b(heat\s+transfer|conduction|convection|radiation|thermal)\b", re.I), _heat_transfer, "Heat Transfer", "Heat flowing between objects.", "Heat moves from hot to cold."),
     (re.compile(r"\b(water\s+cycle|evaporation|condensation|precipitation|rain\s+cycle)\b", re.I), _water_cycle, "Water Cycle", "Continuous environmental water movement.", "Solar energy drives the cycle."),
     (re.compile(r"\b(sound\s+wave|vibration|frequency|pitch|loudness|echo)\b", re.I), _sound, "Sound", "Vibrating particles and waves.", "Sound is a longitudinal wave."),
     (
         re.compile(
             r"\b(pressure|P\s*=\s*F\s*/\s*A|N\s*/\s*cm|contact\s+area|wind|cyclone|"
-            r"force|motion|newton|friction|accelerat|velocity|momentum)\b",
+            r"force\s+and\s+area|exerted\s+by)\b",
             re.I,
         ),
-        _force_motion,
+        _force_pressure,
         "Force & Pressure",
         "See how force and area change pressure.",
         "P = F / A; F = ma governs acceleration.",
     ),
     (
         re.compile(
-            r"\b(transmission|germs?\b|pathogen|wash\s+(?:my\s+)?hands?|"
+            r"\b(force|motion|newton|friction|accelerat|velocity|momentum|F\s*=\s*ma)\b",
+            re.I,
+        ),
+        _force_motion,
+        "Force & Motion",
+        "See how force changes motion.",
+        "F = ma governs acceleration.",
+    ),
+    (
+        re.compile(
+            r"\b(transmission|germs?\b|pathogen|"
             r"spread\s+(?:of\s+)?(?:disease|infection|illness|germs?)|"
             r"how\s+(?:do\s+)?(?:germs|diseases?)\s+spread|airborne|vector-borne|contagious)\b",
             re.I,
@@ -571,7 +596,8 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
         re.compile(
             r"\b(stay\s+healthy|nutritious|nutrition|balanced\s+diet|healthy\s+(?:food|habit)|"
             r"clean\s+water|exercise|body\s+need|hygiene|sanitation|prevention|"
-            r"wash(?:ing)?\s+hands?|disease\s+prevention|keep(?:ing)?\s+(?:clean|healthy))\b",
+            r"wash(?:ing)?\s+(?:my\s+|our\s+|your\s+)?hands?|disease\s+prevention|"
+            r"keep(?:ing)?\s+(?:clean|healthy))\b",
             re.I,
         ),
         _human_organs,
@@ -581,7 +607,6 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
     ),
     (re.compile(r"\b(solar\s+system|planet|orbit|earth\s+revolution|sun\s+and\s+moon|phases?\s+of\s+(?:the\s+)?moon|lunar|calendar|constellation|night\s+sky)\b", re.I), _solar_system, "Solar System", "Planets orbiting the Sun.", "Gravity keeps planets in orbit."),
     (re.compile(r"\b(human\s+organ|body\s+system|anatomy|heart|lung|kidney|brain|organs?\s+and\s+systems?)\b", re.I), _human_organs, "Human Organs", "Explore organ systems.", "Organs work together in systems."),
-    (re.compile(r"\b(experiment|lab|observe|demonstration|activity)\b", re.I), _concept_explorer, "Science Experiment", "Hands-on exploration.", "Observe, predict, test."),
 ]
 
 

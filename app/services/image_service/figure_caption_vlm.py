@@ -322,13 +322,17 @@ def caption_upload_figures(
     stats = {"captioned": 0, "hidden": 0, "needs_recrop": 0, "rejected": 0, "failed": 0, "skipped": 0}
     if not FIGURE_CAPTION_VLM_ENABLED:
         return stats
+    from sqlalchemy.exc import OperationalError
+
+    from app.core.database import engine
+
     backend = get_storage_backend()
     with SessionLocal() as db:
         upload = db.get(TextbookUpload, upload_id)
         if upload is None:
             return stats
         q = (
-            select(TextbookImage)
+            select(TextbookImage.id, TextbookImage.caption_source)
             .where(
                 TextbookImage.textbook_upload_id == upload_id,
                 TextbookImage.content_kind == "figure",
@@ -336,41 +340,63 @@ def caption_upload_figures(
             )
             .order_by(TextbookImage.page_index, TextbookImage.sequence)
         )
-        rows = list(db.scalars(q))
-        done = 0
-        for row in rows:
-            if limit is not None and done >= limit:
-                break
-            if not force and row.caption_source == "vlm":
-                stats["skipped"] += 1
-                continue
-            data = backend.get_bytes(image_storage_key(upload, row.file_name))
-            if not data:
-                stats["failed"] += 1
-                continue
-            done += 1
+        todo = [(rid, src) for rid, src in db.execute(q)]
+
+    def _with_db(fn):
+        # A short session per step, never held across a model call: rate-limit waits run to
+        # minutes and the database server drops the idle connection ("could not receive data
+        # from server"). On that error, drop the pooled connections and retry once.
+        for attempt in (0, 1):
             try:
-                result = caption_figure(data, context_for_row(row, upload))
-            except Exception:
-                stats["failed"] += 1
-                if on_result:
-                    on_result(row, None)
-                continue
+                with SessionLocal() as db:
+                    return fn(db)
+            except OperationalError:
+                if attempt:
+                    raise
+                engine.dispose()
+
+    done = 0
+    for row_id, source in todo:
+        if limit is not None and done >= limit:
+            break
+        if not force and source == "vlm":
+            stats["skipped"] += 1
+            continue
+
+        def _load(db):
+            row = db.get(TextbookImage, row_id)
+            up = db.get(TextbookUpload, upload_id)
+            return backend.get_bytes(image_storage_key(up, row.file_name)), context_for_row(row, up)
+
+        data, ctx = _with_db(_load)
+        if not data:
+            stats["failed"] += 1
+            continue
+        done += 1
+        try:
+            result = caption_figure(data, ctx)
+        except Exception:
+            result = None
+            stats["failed"] += 1
             if on_result:
-                on_result(row, result)
-            if result is None:
-                stats["rejected"] += 1
-                continue
+                _with_db(lambda db: on_result(db.get(TextbookImage, row_id), None))
+            continue
+        if on_result:
+            _with_db(lambda db: on_result(db.get(TextbookImage, row_id), result))
+        if result is None:
+            stats["rejected"] += 1
+            continue
+
+        def _write(db):
+            row = db.get(TextbookImage, row_id)
             if dry_run:
                 db.expunge(row)  # never flush the in-memory change
             apply_to_row(row, result)
-            if row.is_decorative:
-                stats["hidden"] += 1
-            elif row.caption_source == "vlm":
-                stats["captioned"] += 1
-            else:
-                stats["needs_recrop"] += 1
+            outcome = "hidden" if row.is_decorative else "captioned" if row.caption_source == "vlm" else "needs_recrop"
             if not dry_run:
                 db.commit()
+            return outcome
+
+        stats[_with_db(_write)] += 1
     logger.info("figure_caption_vlm upload=%s %s", upload_id, stats)
     return stats

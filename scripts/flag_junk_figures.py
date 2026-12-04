@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Flag junk figures already in the database (QR codes, QR chapter banners, decorations
-repeated across a book's chapters) as ``is_decorative`` so students never see them.
+"""Flag junk figures already in the database (QR codes, QR chapter banners, page chrome
+/ reprint washes, decorations repeated across a book's chapters) as ``is_decorative``
+so students never see them.
 
 Also fills the missing ``phash`` column (it was never populated before the
 ``compute_phash`` fix).
@@ -32,6 +33,9 @@ from dotenv import load_dotenv
 
 load_dotenv(BACKEND_ROOT / ".env")
 
+# Ensure FK target metadata is loaded before ORM flush.
+import app.modules.users.models  # noqa: F401
+
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -40,6 +44,7 @@ from app.modules.catalog.models import TextbookImage, TextbookUpload
 from app.services.image_service.junk_figure_filter import (
     REASON_RECURRING,
     BookFigure,
+    classify_page_chrome_bytes,
     classify_qr_junk,
     find_recurring_decorations,
 )
@@ -56,12 +61,19 @@ def _book_key(up: TextbookUpload) -> tuple[str, str, str]:
 
 
 def _scan(row: TextbookImage, backend) -> tuple[int, int | None, str | None, bool]:
-    """(id, phash, qr_reason, fetched)."""
+    """(id, phash, junk_reason, fetched)."""
     data = backend.get_bytes(image_storage_key(row.upload, row.file_name))
     if not data:
         return row.id, row.phash, None, False
     ph = row.phash if row.phash is not None else compute_phash(data)
-    return row.id, ph, classify_qr_junk(data, figure_number=row.figure_number), True
+    reason = classify_qr_junk(data, figure_number=row.figure_number)
+    if reason is None:
+        reason = classify_page_chrome_bytes(
+            data,
+            caption=row.caption,
+            figure_number=row.figure_number,
+        )
+    return row.id, ph, reason, True
 
 
 def main() -> int:
@@ -104,14 +116,14 @@ def main() -> int:
         reasons: dict[int, str] = {}
         phash_filled = 0
         books: dict[tuple[str, str, str], list[BookFigure]] = defaultdict(list)
-        for img_id, ph, qr_reason, _ in scans:
+        for img_id, ph, junk_reason, _ in scans:
             row = by_id[img_id]
             if ph is not None and row.phash is None:
                 phash_filled += 1
                 if args.apply:
                     row.phash = ph
-            if qr_reason:
-                reasons[img_id] = qr_reason
+            if junk_reason:
+                reasons[img_id] = junk_reason
             books[_book_key(row.upload)].append(
                 BookFigure(key=img_id, upload_id=row.textbook_upload_id, phash=ph,
                            figure_number=row.figure_number)

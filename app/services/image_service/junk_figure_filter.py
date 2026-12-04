@@ -1,7 +1,8 @@
 """
 Detect extracted "figures" that are not teaching figures: QR codes, chapter-opener
-banners carrying a QR code, and decorations that repeat across chapters of one book
-(mascots, page-margin art, "?" icons, recurring think-boxes).
+banners carrying a QR code, page chrome (reprint/footer washes), and decorations that
+repeat across chapters of one book (mascots, page-margin art, "?" icons, recurring
+think-boxes).
 
 Board/class/subject agnostic — rules use only the image itself, its figure number and
 the other chapters of the same book, never textbook-specific names or coordinates.
@@ -12,6 +13,10 @@ Rules (each verified on CBSE Class 10, 960 figures, zero false positives):
   detection alone (``QRCodeDetector.detect``) flags ~50% non-QR diagrams, so it is never
   used on its own. Figures with a printed figure number are kept: a real "Fig. X" never
   carries a QR code, so a hit there is more likely a misread than junk.
+* ``page_chrome`` / ``reprint_banner`` — unnumbered ultra-wide short strips (NCERT
+  "Reprint 20xx-yy" page washes / footers) and crops whose caption is publisher chrome.
+  Thresholds are intentionally strict so real wide teaching diagrams (e.g. odd-number
+  square lattices ~4–5 aspect) are kept.
 * ``recurring_decoration`` — near-identical image (pHash Hamming ≤ 6) present in at least
   3 different uploads of the same book, and no figure number on any copy.
 """
@@ -19,6 +24,7 @@ Rules (each verified on CBSE Class 10, 960 figures, zero false positives):
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Hashable, Iterable
 from dataclasses import dataclass
 
@@ -26,7 +32,43 @@ logger = logging.getLogger(__name__)
 
 REASON_QR_CODE = "qr_code"
 REASON_QR_BANNER = "qr_banner"
+REASON_PAGE_CHROME = "page_chrome"
+REASON_REPRINT_BANNER = "reprint_banner"
 REASON_RECURRING = "recurring_decoration"
+
+# Ultra-wide short page washes (e.g. 1186×120 reprint strip). Keep below teaching
+# diagram aspects such as ~4.8×162 odd-number lattices.
+_PAGE_CHROME_MIN_ASPECT = 7.0
+_PAGE_CHROME_MAX_HEIGHT = 140
+# Full-page-width thin strip without needing extreme aspect (scanned wash).
+_PAGE_CHROME_MIN_WIDTH = 1000
+_PAGE_CHROME_STRIP_MAX_HEIGHT = 130
+# Extreme thin washes (NCERT reprint banners) even when caption pairing is wrong.
+_PAGE_CHROME_EXTREME_ASPECT = 9.5
+_PAGE_CHROME_EXTREME_MAX_HEIGHT = 130
+
+_PAGE_CHROME_CAPTION_RE = re.compile(
+    r"(?i)\b(?:"
+    r"reprint\s+20\d{2}"
+    r"|not\s+to\s+be\s+republished"
+    r"|don['\u2019]?t\s+miss"
+    r"|preview\s+not\s+to\s+be"
+    r"|\.indd\b"
+    r")\b"
+)
+# Cropped publisher watermarks / page footers mistaken for captions.
+_PUBLISHER_WATERMARK_RE = re.compile(
+    r"(?i)^(?:scert|ncert|cbse|telangana|telanga|telan|langana|ngana|gana|"
+    r"ert,?\s*te|cert,?\s*tela)\b[\w\s,./-]{0,24}$"
+)
+# Substantive teaching captions — never hide these on geometry alone.
+_TEACHING_CAPTION_RE = re.compile(
+    r"(?i)\b(?:"
+    r"fig\.?|figure|diagram|map|illustration|photograph|photo|activity|"
+    r"table|chart|graph|number\s+line|equation|triangle|circle|square|"
+    r"addition|subtraction|multiply|divide|look\s+at|observe|answer"
+    r")\b"
+)
 
 # QR polygon covering at least this share of the crop → the crop *is* the QR code.
 QR_STANDALONE_MIN_AREA = 0.35
@@ -94,6 +136,104 @@ def classify_qr_junk(image_bytes: bytes, *, figure_number: str | None) -> str | 
     if max(h.area_fraction for h in hits) >= QR_STANDALONE_MIN_AREA:
         return REASON_QR_CODE
     return REASON_QR_BANNER
+
+
+def caption_looks_like_page_chrome(caption: str | None) -> bool:
+    """True when caption/OCR is publisher chrome rather than a teaching label."""
+    cap = (caption or "").strip()
+    if not cap:
+        return False
+    if _PAGE_CHROME_CAPTION_RE.search(cap):
+        return True
+    if _PUBLISHER_WATERMARK_RE.match(cap):
+        return True
+    return False
+
+
+def _caption_blocks_geometry_chrome(caption: str | None) -> bool:
+    """True when caption looks like real teaching text — skip geometry-only hide."""
+    cap = (caption or "").strip()
+    if not cap:
+        return False
+    if caption_looks_like_page_chrome(cap):
+        return False
+    if _TEACHING_CAPTION_RE.search(cap):
+        return True
+    # Longer free-text captions are almost never page washes.
+    words = re.findall(r"[A-Za-z0-9]+", cap)
+    return len(words) >= 4
+
+
+def classify_page_chrome(
+    *,
+    caption: str | None,
+    figure_number: str | None,
+    width: int = 0,
+    height: int = 0,
+) -> str | None:
+    """Flag unnumbered page washes / reprint banners; never touch numbered figures.
+
+    Geometry alone only hides empty/watermark captions so wide teaching maps and
+    number-line strips with real captions stay retrievable.
+    """
+    if (figure_number or "").strip():
+        return None
+
+    if caption_looks_like_page_chrome(caption):
+        return REASON_REPRINT_BANNER
+
+    if width > 0 and height > 0:
+        aspect = width / max(1, height)
+        # Mispaired teaching captions must not protect obvious page washes.
+        if aspect >= _PAGE_CHROME_EXTREME_ASPECT and height <= _PAGE_CHROME_EXTREME_MAX_HEIGHT:
+            return REASON_PAGE_CHROME
+        if not _caption_blocks_geometry_chrome(caption):
+            if aspect >= _PAGE_CHROME_MIN_ASPECT and height <= _PAGE_CHROME_MAX_HEIGHT:
+                return REASON_PAGE_CHROME
+            if width >= _PAGE_CHROME_MIN_WIDTH and height <= _PAGE_CHROME_STRIP_MAX_HEIGHT:
+                return REASON_PAGE_CHROME
+
+    return None
+
+
+def classify_page_chrome_bytes(
+    image_bytes: bytes,
+    *,
+    caption: str | None,
+    figure_number: str | None,
+) -> str | None:
+    """Like ``classify_page_chrome`` but reads width/height from ``image_bytes``."""
+    width = height = 0
+    if image_bytes:
+        try:
+            from io import BytesIO
+
+            from PIL import Image
+
+            with Image.open(BytesIO(image_bytes)) as im:
+                width, height = im.size
+        except Exception:
+            width = height = 0
+    return classify_page_chrome(
+        caption=caption,
+        figure_number=figure_number,
+        width=width,
+        height=height,
+    )
+
+
+def is_page_chrome_textbook_image(im: object) -> bool:
+    """Cheap retrieval guard: caption/title chrome on an unnumbered row."""
+    if (getattr(im, "figure_number", None) or "").strip():
+        return False
+    for text in (
+        getattr(im, "caption", None),
+        getattr(im, "generated_caption", None),
+        getattr(im, "title", None),
+    ):
+        if caption_looks_like_page_chrome(text if isinstance(text, str) else None):
+            return True
+    return False
 
 
 def phash_distance(a: int, b: int) -> int:

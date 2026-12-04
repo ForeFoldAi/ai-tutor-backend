@@ -184,7 +184,8 @@ EXPERIMENT_CASES = [
     ("reaction-simulator", "Magnesium ribbon burning chemical reaction"),
     ("water-cycle-animator", "Explain the water cycle experiment"),
     ("magnet-field-visualizer", "Magnetic field lines around a bar magnet"),
-    ("force-pressure-lab", "Newton force and motion experiment"),
+    ("motion-grapher", "Newton force and motion experiment"),
+    ("force-pressure-lab", "Show pressure with force and contact area"),
     ("solar-system-3d", "Planets in the solar system orbit"),
     ("human-body-system-3d", "Human body organs and systems"),
 ]

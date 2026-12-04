@@ -162,7 +162,8 @@ def _content_from_response(payload: dict[str, Any]) -> str:
     return _THINK_RE.sub("", strip_emojis(
         payload.get("choices", [{}])[0]
         .get("message", {})
-        .get("content", "")
+        .get("content")
+        or ""  # a reply with no text arrives as "content": null
     )).strip()
 
 
@@ -189,7 +190,9 @@ _MAX_PACE_WAIT_SEC = float(os.environ.get("LLM_MAX_PACE_WAIT_SEC", "3"))
 # A primary key free again within this many seconds is still tried before the secondary provider.
 _PRIMARY_WAIT_SEC = min(_MAX_PACE_WAIT_SEC, float(os.environ.get("LLM_PRIMARY_WAIT_SEC", "2")))
 # One key rejected (revoked, no access, request over its token limit): try the next key.
-_KEY_FAIL_STATUSES = frozenset({401, 403, 413})
+# 402 = the provider account has no credit (OpenRouter / Mistral): same as a dead key — fail over.
+# Without it the "lesson" feature (panel grounding, worked boards) died on OpenRouter 402 every turn.
+_KEY_FAIL_STATUSES = frozenset({401, 402, 403, 413})
 _BAD_KEY_PARK_SEC = 300.0
 
 # Last successful route per feature (no raw secrets) — for Master Admin monitoring.
@@ -425,7 +428,9 @@ def _park(target: dict[str, str], wait: float) -> None:
 
 
 def _target_body(body: dict[str, Any], target: dict[str, str]) -> dict[str, Any]:
-    out = {k: v for k, v in body.items() if k != "reasoning_effort"}
+    # Model-specific knobs belong to the original model: Groq rejects Nemotron's
+    # chat_template_kwargs with 400, which killed every failover from OpenRouter.
+    out = {k: v for k, v in body.items() if k not in ("reasoning_effort", "chat_template_kwargs")}
     return {
         **out,
         "model": target["model"],
@@ -505,7 +510,7 @@ async def _send_with_retries(
         wait = _retry_wait_sec(resp, attempt)
         if code == 413:
             skip_scopes.add(scope)
-        elif code in (401, 403):
+        elif code in (401, 402, 403):
             _park(target, _BAD_KEY_PARK_SEC)
         else:
             _park(target, wait)

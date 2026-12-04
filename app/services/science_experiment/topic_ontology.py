@@ -100,10 +100,12 @@ LEGACY_TO_CANONICAL: dict[str, str] = {
     "acids-bases": "acid-base-indicator-lab",
     "chemical-reaction": "reaction-simulator",
     "states-of-matter": "states-of-matter-lab",
-    "heat-transfer": "states-of-matter-lab",
+    # Heat ≠ particle states; energy lab is the closest production shell.
+    "heat-transfer": "energy-transformation-lab",
     "water-cycle": "water-cycle-animator",
     "sound": "sound-wave-lab",
-    "force-motion": "force-pressure-lab",
+    # Motion ≠ pressure; pressure questions match force-pressure-lab directly.
+    "force-motion": "motion-grapher",
     "solar-system": "solar-system-3d",
 }
 
@@ -176,9 +178,11 @@ def pick_ontology_topic(query: str, class_level: str = "") -> dict[str, Any] | N
         if not name:
             continue
         if not re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", q):
-            # also match significant keyword chunks (≥4 words shortened)
+            # Keyword fallback needs a stronger hit than the first two long words —
+            # otherwise near-miss syllabus rows steal the lab.
             keywords = [w for w in re.split(r"[^\w]+", name) if len(w) > 4]
-            if len(keywords) < 2 or not all(k in q for k in keywords[:2]):
+            need = keywords[: min(3, len(keywords))]
+            if len(need) < 2 or not all(k in q for k in need):
                 continue
             score = 40 + min(40, len(name))
         else:

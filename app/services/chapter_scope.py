@@ -695,7 +695,10 @@ _ENGLISH_WORD_PATHS = (
 _IDENTITY_QUERY_RE = re.compile(
     r"\b(?:"
     r"what(?:'s| is)\s+(?:your|my)\s+name|"
-    r"who are you|what are you(?: called)?"
+    r"who are you|what are you(?: called)?|"
+    r"who\s+(?:built|created|made|developed|designed)\s+you|"
+    r"who\s+(?:is|are)\s+your\s+(?:creator|maker|builder|developer)|"
+    r"which\s+company\s+(?:built|created|made)\s+you"
     r")\b",
     re.I,
 )

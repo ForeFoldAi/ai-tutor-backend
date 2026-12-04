@@ -21,17 +21,8 @@ _PROMPT_CHAR_BUDGET = int(os.environ.get("LLM_PROMPT_CHAR_BUDGET", "18000"))
 _CONTEXT_MARKERS = ("CHAPTER CONTEXT", "LEARNING MATERIAL", "TEXTBOOK EXCERPTS")
 
 
-def fit_prompt_budget(messages: list[dict[str, Any]], budget: int | None = None) -> list[dict[str, Any]]:
-    """Shrink the textbook excerpts (never the question or the instructions) to fit *budget*."""
-    budget = _PROMPT_CHAR_BUDGET if budget is None else budget
-    if budget <= 0:
-        return messages
-    total = sum(len(str(m.get("content") or "")) for m in messages)
-    if total <= budget:
-        return messages
-    out = [dict(m) for m in messages]
-    over = total - budget
-    # Biggest message that carries chapter excerpts first (usually the last user turn).
+def _trim_excerpts(out: list[dict[str, Any]], over: int, floor: int) -> int:
+    """Cut the chapter-excerpt block of user messages down (never below *floor* chars)."""
     order = sorted(range(len(out)), key=lambda i: -len(str(out[i].get("content") or "")))
     for i in order:
         if over <= 0:
@@ -52,7 +43,7 @@ def fit_prompt_budget(messages: list[dict[str, Any]], budget: int | None = None)
         if tail_at < start:
             tail_at = len(content)
         excerpt = content[start:tail_at]
-        keep = max(1200, len(excerpt) - over)
+        keep = max(floor, len(excerpt) - over)
         if keep >= len(excerpt):
             continue
         cut = excerpt[:keep]
@@ -62,11 +53,31 @@ def fit_prompt_budget(messages: list[dict[str, Any]], budget: int | None = None)
         trimmed = cut.rstrip() + "\n[...more of the chapter omitted...]\n\n"
         out[i]["content"] = content[:start] + trimmed + content[tail_at:]
         over -= len(excerpt) - len(trimmed)
+    return over
+
+
+# The latest turns carry the problem being worked on ("A square garden has a side of 7 m…");
+# dropping them made "explain it with the formula" get answered about a different exercise.
+_KEEP_RECENT_TURNS = 4
+
+
+def fit_prompt_budget(messages: list[dict[str, Any]], budget: int | None = None) -> list[dict[str, Any]]:
+    """Shrink the textbook excerpts (never the question, the instructions or the latest turns)."""
+    budget = _PROMPT_CHAR_BUDGET if budget is None else budget
+    if budget <= 0:
+        return messages
+    total = sum(len(str(m.get("content") or "")) for m in messages)
+    if total <= budget:
+        return messages
+    out = [dict(m) for m in messages]
+    over = _trim_excerpts(out, total - budget, 1200)
     if over > 0:
-        # Still too big (huge history): drop the oldest middle turns, keep system + latest.
-        while over > 0 and len(out) > 2 and out[1].get("role") != "system":
+        # Older history next — but always keep the last few turns and the current question.
+        while over > 0 and len(out) - 2 > _KEEP_RECENT_TURNS and out[1].get("role") != "system":
             dropped = out.pop(1)
             over -= len(str(dropped.get("content") or ""))
+    if over > 0:
+        over = _trim_excerpts(out, over, 400)
     logger.info("[PROMPT] trimmed %d -> %d chars to fit budget %d", total, sum(len(str(m.get("content") or "")) for m in out), budget)
     return out
 _STREAM_RETRY_DELAY_SEC = float(os.environ.get("LLM_STREAM_RETRY_DELAY_SEC", "0.6"))

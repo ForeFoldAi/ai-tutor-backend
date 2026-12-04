@@ -1312,6 +1312,7 @@ def extract_pdf_images(db: Session, upload: TextbookUpload) -> int:
     from app.services.image_service.junk_figure_filter import (
         REASON_RECURRING,
         RECURRING_MIN_UPLOADS,
+        classify_page_chrome,
         classify_qr_junk,
         matching_sibling_keys,
     )
@@ -1359,9 +1360,17 @@ def extract_pdf_images(db: Session, upload: TextbookUpload) -> int:
                 )
                 continue
 
-        # QR codes, QR chapter banners and decorations repeated across the book's chapters
-        # are kept as decorative rows (admin can review/unhide) but never reach students.
+        # QR codes, page chrome (reprint washes), and decorations repeated across the
+        # book's chapters are kept as decorative rows (admin can review/unhide) but
+        # never reach students.
         junk_reason = classify_qr_junk(pf.image_bytes, figure_number=pf.figure_number)
+        if junk_reason is None:
+            junk_reason = classify_page_chrome(
+                caption=cap,
+                figure_number=pf.figure_number,
+                width=img_w,
+                height=img_h,
+            )
         if junk_reason is None and not (pf.figure_number or "").strip():
             sib_uploads, sib_keys = matching_sibling_keys(ph, book_siblings)
             if len(sib_uploads) + 1 >= RECURRING_MIN_UPLOADS:

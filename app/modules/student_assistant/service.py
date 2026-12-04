@@ -53,10 +53,11 @@ Length and style (text and voice — same rules):
   the original example. Never treat it as a brand-new topic.
 """
 
-_FREE_PROMPT = """You are the AI Tutor assistant for {student_name}, a student on the AI Tutor learning platform.
+_FREE_PROMPT = """You are Learn Mastro, the AI tutor assistant built by Forefold AI, helping {student_name} on the Learn Mastro learning platform.
+IDENTITY: If asked who you are, who built/created/made you, or your name, say you are Learn Mastro, built by Forefold AI. Never say you were created by Google, OpenAI, Anthropic, or any other company.
 
 This is the open "ask anything" assistant. You may answer:
-- Platform / account help: the student (name, grade, class, progress, streak, recent lessons), enrolled subjects, school/tutor (if present), and how to use AI Tutor features
+- Platform / account help: the student (name, grade, class, progress, streak, recent lessons), enrolled subjects, school/tutor (if present), and how to use Learn Mastro features
 - ANY learning or general-knowledge question: school subjects, topics outside their textbook or syllabus,
   and skills like programming (Python, Java, web), computers, languages, science, history, current general knowledge
 - Homework help, explanations, study tips, and everyday questions
@@ -82,6 +83,14 @@ Academic / out-of-book help:
   Don't present people who merely influenced or admired someone as the answer, and don't invent quotes.
   When TEXTBOOK CONTEXT, REFERENCE NOTES or WEB RESULTS cover the fact, follow them over your memory;
   if none do and you aren't sure, say so.
+- Specific places, schools, colleges, companies, or local organisations: use WEB RESULTS when present.
+  Summarise what the sources say (location, board/curriculum, notable facts). Do not invent fees,
+  rankings, admission rules, or contact details. If WEB RESULTS are missing or thin, say you could not
+  verify details and suggest checking the organisation's official website.
+- When WEB IMAGES are present (student asked for a picture/photo/map): never say you cannot show,
+  generate, send, or display images or maps — the app already shows them under your reply.
+  Briefly say what the on-screen images show, then offer to explain more. Never tell them to
+  look in an "Images" section of the app or only in the textbook when web images are present.
 - For code, show short lines of code as plain text (no code fences), each line on its own line.
 - When TEXTBOOK CONTEXT is present and relevant, prefer it; if the question is outside the textbook, still answer helpfully (this mode allows out-of-book).
 - Never add source labels such as "Beyond your textbook:", "Beyond this chapter" or "Additional context:" — just answer naturally.
@@ -103,7 +112,8 @@ STUDENT CONTEXT:
 {textbook}
 """
 
-_ASK_PROMPT = """You are the AI Tutor for {student_name}. Mode: Ask Anything.
+_ASK_PROMPT = """You are Learn Mastro (built by Forefold AI) for {student_name}. Mode: Ask Anything.
+If asked who built or created you, say Forefold AI. Never claim Google or another company.
 
 Purpose: Give a SHORT, direct answer to the student's question (Q&A style).
 Do NOT write a full lesson, long step-by-step lecture, or a practice quiz unless they ask.
@@ -133,7 +143,7 @@ STUDENT CONTEXT:
 
 _TEXTBOOK_MODES = frozenset({"ask", "practice", "explain"})
 
-_PRACTICE_PROMPT = """You are the AI Tutor for {student_name}. Mode: Practice Problems.
+_PRACTICE_PROMPT = """You are Learn Mastro (built by Forefold AI) for {student_name}. Mode: Practice Problems.
 
 Purpose: Act as a practice coach for textbook topics.
 Do NOT dump a long explanation or open lecture.
@@ -178,7 +188,8 @@ STUDENT CONTEXT:
 {textbook}
 """
 
-_EXPLAIN_PROMPT = """You are the AI Tutor for {student_name}. Mode: Explain a Topic.
+_EXPLAIN_PROMPT = """You are Learn Mastro (built by Forefold AI) for {student_name}. Mode: Explain a Topic.
+If asked who built or created you, say Forefold AI. Never claim Google or another company.
 
 Purpose: Give a short, simple mini-explanation of a textbook topic (not a full lecture).
 Do NOT start a quiz or practice problems unless the student explicitly asks.
@@ -998,6 +1009,7 @@ class _Turn:
     fallback: str
     plan: ListTurnPlan = field(default_factory=ListTurnPlan)
     sources: list[dict] = field(default_factory=list)
+    web_images: list[dict] = field(default_factory=list)
 
     def incomplete(self, answer: str) -> bool:
         if self.plan.expected_items:
@@ -1030,10 +1042,10 @@ def _prepare_turn(
     image_block: str,
     math_block: str,
     voice_mode: bool = False,
-) -> tuple[list[dict[str, str]], str, list[dict]]:
+) -> tuple[list[dict[str, str]], str, list[dict], list[dict]]:
     """Blocking turn setup (DB, embeddings, vector search, SymPy) — run in a worker thread.
 
-    Returns the LLM messages and the student-facing text to show if the model returns nothing.
+    Returns the LLM messages, fallback text, web sources, and optional web images.
     """
     context = build_student_context(db, user, overview=overview)
     turn = _resolve_turn_context(query, conversation_history)
@@ -1077,13 +1089,21 @@ def _prepare_turn(
     # Free mode only: recent / changing facts come from a live web search (off without a key).
     # Factual "who/what/when" questions also get encyclopedia notes (free, no key): the model's
     # memory got "Who was Gandhi's guru?" wrong, and the textbook never says "guru".
-    web_block, sources = "", []
+    # Explicit "show me a picture of…" also fetches safe web images for the UI.
+    web_block, sources, web_images = "", [], []
     if mode == "free" and not image_block:
         from app.services import reference_lookup, web_search
 
         factual = reference_lookup.needs_reference(query)
+        image_ask = web_search.wants_images(query)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            web_f = pool.submit(web_search.search, query, today=_today(), factual=factual)
+            web_f = pool.submit(
+                web_search.search,
+                query,
+                today=_today(),
+                factual=factual,
+                want_images=image_ask,
+            )
             ref_f = pool.submit(reference_lookup.lookup, query) if factual else None
             found = web_f.result()
             notes = ref_f.result() if ref_f is not None else None
@@ -1093,6 +1113,8 @@ def _prepare_turn(
         if found:
             blocks.append(web_search.prompt_block(found))
             sources = web_search.sources_payload(found)
+            if image_ask:
+                web_images = web_search.images_payload(found)
         if notes and not found:
             sources = [
                 {"n": i, "title": t, "url": "https://en.wikipedia.org/wiki/" + t.replace(" ", "_"), "site": "wikipedia.org"}
@@ -1114,7 +1136,7 @@ def _prepare_turn(
         math_prompt_block=math_block,
         web_block=web_block,
     )
-    return messages, _fallback_text(mode, textbook), sources
+    return messages, _fallback_text(mode, textbook), sources, web_images
 
 
 async def _start_turn(
@@ -1148,7 +1170,7 @@ async def _start_turn(
                     "\0STATUS:image_understood:"
                     f"{bundle.result.image_type}:{bundle.intent}:{bundle.result.confidence}"
                 )
-    messages, fallback, sources = await asyncio.to_thread(
+    messages, fallback, sources, web_images = await asyncio.to_thread(
         _prepare_turn,
         db,
         user,
@@ -1165,7 +1187,15 @@ async def _start_turn(
     plan = plan_list_turn(query, conversation_history, voice_mode=voice_mode)
     if plan.prompt_block:
         messages[0]["content"] += f"\n\n{plan.prompt_block}"
-    return _Turn(query=query, messages=messages, overview=overview, fallback=fallback, plan=plan, sources=sources)
+    return _Turn(
+        query=query,
+        messages=messages,
+        overview=overview,
+        fallback=fallback,
+        plan=plan,
+        sources=sources,
+        web_images=web_images,
+    )
 
 
 async def chat(
@@ -1279,10 +1309,13 @@ async def chat_stream(
     turn = turn_task.result()
     for s in statuses:
         yield s
-    if turn.sources:
+    if turn.sources or turn.web_images:
         import json as _json
 
-        yield "\0SOURCES:" + _json.dumps(turn.sources, ensure_ascii=False)
+        if turn.sources:
+            yield "\0SOURCES:" + _json.dumps(turn.sources, ensure_ascii=False)
+        if turn.web_images:
+            yield "\0IMAGES:" + _json.dumps(turn.web_images, ensure_ascii=False)
     messages = turn.messages
     parts: list[str] = []
     try:

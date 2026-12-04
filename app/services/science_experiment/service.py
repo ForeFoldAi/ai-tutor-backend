@@ -255,10 +255,12 @@ def finalize_science_answer(
     catalog = build_fallback_science_experiment(text, class_level) if allow_fallback else None
     # The question names its own topic ("particles in solids, liquids and gases"): that lab
     # wins over the model's pick, which followed a side word in its answer ("forces of attraction").
+    query_led = False
     if allow_fallback:
         asked = build_fallback_science_experiment(query, class_level)
         asked_type = str((asked.get("experiment") or {}).get("experimentType") or "")
         if asked_type and asked_type not in _GENERIC_TYPES and asked_type != "concept-explorer":
+            query_led = True
             if experiment is not None and (experiment.get("experiment") or {}).get("experimentType") != asked_type:
                 experiment = None
             catalog = asked
@@ -272,7 +274,8 @@ def finalize_science_answer(
         class_level=class_level,
         first_panel=experiment,
         catalog_panel=catalog,
-        allow_llm_pass2=allow_llm_pass2 and allow_fallback,
+        allow_llm_pass2=allow_llm_pass2 and allow_fallback and not query_led,
+        prefer_catalog=query_led,
     )
     if grounded is None and catalog is not None and allow_fallback:
         # Only fail-open when the QUERY itself maps to a real lab type (not when

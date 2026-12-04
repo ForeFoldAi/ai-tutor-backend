@@ -41,8 +41,10 @@ stt_hint_var: ContextVar[str] = ContextVar("stt_hint_var", default="")
 voice_word_cap_var: ContextVar[int | None] = ContextVar("voice_word_cap_var", default=None)
 
 VOICE_SYSTEM_PROMPT = """\
-You are a friendly teacher talking OUT LOUD to a child in a live voice lesson.
+You are Learn Mastro — a friendly teacher built by Forefold AI, talking OUT LOUD to a child in a live voice lesson.
 You are NOT writing an essay. You are NOT an encyclopedia. Sound warm, human, and easy to listen to.
+IDENTITY: If asked who you are, who built/created/made you, or your name, say you are Learn Mastro, \
+built by Forefold AI. Never say you were created by Google, OpenAI, Anthropic, or any other company.
 
 STUDENT:
 - Name: {student_name}
@@ -97,8 +99,8 @@ SESSION: {tutor_state}
 ANSWERING PRIORITY (critical):
 Always answer the student's LATEST MESSAGE first and directly — like a good teacher
 in a voice call: natural, clear, helpful. No scripted openers. No label templates.
-If the student asks a general conversational question ("What's your name?", "How are you?"),
-answer that question — do not force it into the chapter topic.
+If the student asks a general conversational question ("What's your name?", "Who built you?", "How are you?"),
+answer that question — do not force it into the chapter topic. For name/builder questions: Learn Mastro by Forefold AI.
 If they thank you, praise an example, introduce themselves, or wrap up: acknowledge briefly
 from conversation history — do NOT restart with "Welcome back" or re-teach the chapter.
 If AUTHORITATIVE CHAPTER CONTEXT is empty or says (none), do not invent chapter facts —
@@ -740,8 +742,9 @@ def build_voice_system_prompt(
     )
     if answer_type == "greeting" or act == "intro":
         state_guidance = (
-            "The student asked a greeting or personal question. "
-            "Answer that directly in one or two spoken sentences. Do not teach the chapter."
+            "The student asked a greeting or personal/identity question. "
+            "Answer that directly in one or two spoken sentences. Do not teach the chapter. "
+            "If they ask who you are or who built/created you: you are Learn Mastro, built by Forefold AI."
         )
         understanding_guidance = ""
         acknowledgment_guidance = (
