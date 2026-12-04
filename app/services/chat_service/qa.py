@@ -2364,6 +2364,19 @@ async def chapter_aware_qa_stream(
             )
             allow_fallback = not is_scope_choice and (use_text_format or voice_live_teaching)
             streamed_prose = answer_text
+            # Written board (given → formula → steps) built alongside the panel: spoken answers
+            # say "P equals 4 times s" and the student never sees the formula.
+            board_task = None
+            if allow_fallback:
+                from app.services.math_lesson.worked_solution import build_worked_solution
+
+                board_task = _observe(
+                    asyncio.create_task(
+                        build_worked_solution(
+                            effective_query, _strip_code_fences(answer_text), recent_hist
+                        )
+                    )
+                )
             clean_answer, math_lesson = await asyncio.to_thread(
                 safe_finalize_math_answer,
                 answer_text,
@@ -2375,6 +2388,27 @@ async def chapter_aware_qa_stream(
             )
             # Never ship an empty clean_answer — incomplete ```math-lesson fences can wipe prose.
             display_answer = (clean_answer or "").strip() or streamed_prose
+            if board_task is not None:
+                try:
+                    board = await board_task
+                except Exception:
+                    board = None
+                if board:
+                    from app.services.math_lesson.worked_solution import apply_worked_solution
+
+                    math_lesson = apply_worked_solution(math_lesson, board, class_level=class_level) or math_lesson
+                    from app.services.math_lesson.worked_solution import wants_layout
+
+                    if voice_mode and math_lesson and wants_layout(effective_query):
+                        # Voice: the spoken prose stays natural for the ear; the transcript shows
+                        # the same answer laid out (Formula / Given / Working / Answer) instead of
+                        # a second card repeating it.
+                        from app.services.math_lesson.worked_solution import display_text
+
+                        laid_out = display_text(_strip_code_fences(display_answer), board)
+                        if laid_out:
+                            math_lesson["displayAnswer"] = laid_out
+                            math_lesson.pop("workedSolution", None)
             if math_lesson and emit_math_lesson:
                 await emit_math_lesson(math_lesson, display_answer)
                 yield ""  # flush: main.py only sends queued events between tokens

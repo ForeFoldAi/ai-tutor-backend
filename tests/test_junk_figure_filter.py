@@ -6,12 +6,17 @@ import pytest
 from PIL import Image, ImageDraw
 
 from app.services.image_service.junk_figure_filter import (
+    REASON_PAGE_CHROME,
     REASON_QR_BANNER,
     REASON_QR_CODE,
+    REASON_REPRINT_BANNER,
     BookFigure,
+    caption_looks_like_page_chrome,
+    classify_page_chrome,
     classify_qr_junk,
     decode_qr_codes,
     find_recurring_decorations,
+    is_page_chrome_textbook_image,
     matching_sibling_keys,
     phash_distance,
 )
@@ -112,3 +117,107 @@ def test_matching_sibling_keys_counts_distinct_uploads():
     assert uploads == {10, 11}
     assert sorted(keys) == [7, 8, 9]
     assert matching_sibling_keys(None, siblings) == (set(), [])
+
+
+def test_reprint_caption_is_page_chrome():
+    assert caption_looks_like_page_chrome("Reprint 2026-27")
+    assert (
+        classify_page_chrome(
+            caption="Reprint 2026-27",
+            figure_number=None,
+            width=1186,
+            height=120,
+        )
+        == REASON_REPRINT_BANNER
+    )
+
+
+def test_ultra_wide_strip_is_page_chrome_without_caption():
+    assert (
+        classify_page_chrome(
+            caption="",
+            figure_number=None,
+            width=1186,
+            height=120,
+        )
+        == REASON_PAGE_CHROME
+    )
+
+
+def test_extreme_strip_ignores_mispaired_teaching_caption():
+    # Real bug: reprint banner paired with nearby "square" prose.
+    assert (
+        classify_page_chrome(
+            caption="We use the following notation for square",
+            figure_number=None,
+            width=1186,
+            height=120,
+        )
+        == REASON_PAGE_CHROME
+    )
+
+
+def test_teaching_wide_diagram_is_not_page_chrome():
+    # Odd-number → square lattice (real teaching figure in Square and a Cube).
+    assert (
+        classify_page_chrome(
+            caption="",
+            figure_number=None,
+            width=785,
+            height=162,
+        )
+        is None
+    )
+    assert (
+        classify_page_chrome(
+            caption="Sum of odd numbers",
+            figure_number=None,
+            width=833,
+            height=198,
+        )
+        is None
+    )
+    # Wide map / photo with a real caption must stay unless aspect is extreme.
+    assert (
+        classify_page_chrome(
+            caption="Map showing greenery in telangana",
+            figure_number=None,
+            width=1000,
+            height=140,
+        )
+        is None
+    )
+
+
+def test_publisher_watermark_caption_is_chrome():
+    assert caption_looks_like_page_chrome("SCERT, TE")
+    assert (
+        classify_page_chrome(
+            caption="SCERT, TE",
+            figure_number=None,
+            width=200,
+            height=40,
+        )
+        == REASON_REPRINT_BANNER
+    )
+
+
+def test_numbered_wide_figure_is_never_page_chrome():
+    assert (
+        classify_page_chrome(
+            caption="Reprint 2026-27",
+            figure_number="9.14",
+            width=1186,
+            height=120,
+        )
+        is None
+    )
+
+
+def test_page_chrome_row_guard_uses_caption_only():
+    row = type("R", (), {"caption": "Reprint 2026-27", "figure_number": None,
+                         "generated_caption": None, "title": None})()
+    assert is_page_chrome_textbook_image(row)
+    numbered = type("R", (), {"caption": "Reprint 2026-27", "figure_number": "2.1",
+                              "generated_caption": None, "title": None})()
+    assert not is_page_chrome_textbook_image(numbered)

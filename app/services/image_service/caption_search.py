@@ -112,6 +112,9 @@ def _chapter_index(upload_ids: list[int]):
                 )
             ).all()
         )
+        from app.services.image_service.junk_figure_filter import is_page_chrome_textbook_image
+
+        images = [im for im in images if not is_page_chrome_textbook_image(im)]
         uploads = {u.id: u for u in db.scalars(select(TextbookUpload).where(TextbookUpload.id.in_(list(key))))}
         for im in images:
             # Caption cleanup reads the PDF through im.upload; keep it after the session closes.

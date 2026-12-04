@@ -39,7 +39,7 @@ _PRESSURE_RE = re.compile(
     re.I,
 )
 _DISEASE_RE = re.compile(
-    r"\b(transmission|germs?\b|pathogen|wash\s+(?:my\s+)?hands?|"
+    r"\b(transmission|germs?\b|pathogen|"
     r"spread\s+(?:of\s+)?(?:disease|infection|illness|germs?)|"
     r"how\s+(?:do\s+)?(?:germs|diseases?)\s+spread|airborne|vector-borne|contagious)\b",
     re.I,
@@ -57,7 +57,7 @@ SubjectKind = Literal["math", "science"]
 _SCI_SHORT_MAP = {
     "photosynthesis": "plant-anatomy-lab",
     "respiration": "human-body-system-3d",
-    "force-motion": "force-pressure-lab",
+    "force-motion": "motion-grapher",
     "magnetism": "magnet-field-visualizer",
     "electricity": "circuit-builder",
     "acids-bases": "acid-base-indicator-lab",
@@ -69,7 +69,7 @@ _SCI_SHORT_MAP = {
     "disease": "disease-transmission-simulator",
     "light-reflection": "light-optics-bench",
     "refraction": "light-optics-bench",
-    "heat-transfer": "states-of-matter-lab",
+    "heat-transfer": "energy-transformation-lab",
     "digestion": "human-body-system-3d",
     "blood-circulation": "human-body-system-3d",
     "human-organs": "human-body-system-3d",
@@ -442,7 +442,7 @@ Rules:
 - Pick experimentType from ALLOW_LIST only.
 - Copy EVERY important number and formula from the ANSWER into slider defaults and liveCalculations / threeViews.scientific.equation.
 - Force/pressure / P=F/A / block on table → experimentType "force-pressure-lab" with force and area from the answer; set area max >= largest area in the answer.
-- Disease/germs/transmission / wash hands → "disease-transmission-simulator".
+- Disease/germs/transmission → "disease-transmission-simulator".
 - Stay healthy / nutritious food / exercise (without germs/transmission) → "human-body-system-3d", NOT disease.
 - Include threeViews (realWorld, microscopic, scientific).
 - Virtual lab only. Do not invent numbers absent from the ANSWER."""
@@ -571,8 +571,6 @@ def resolve_grounded_panel(
     prefer_catalog: the catalog panel came from the student's own question, so the
     answer's wording must not swap it for a different visual.
     """
-    if prefer_catalog and catalog_panel:
-        return should_emit_panel(catalog_panel, answer, kind=kind, query=query) or catalog_panel
     from app.services.interactive_templates import (
         PRODUCTION_TYPES,
         build_template_panel,
@@ -582,6 +580,26 @@ def resolve_grounded_panel(
         query_blocks_fractions,
         query_blocks_powers,
     )
+
+    # Question-named catalog type is locked: answer/pass-2 may fill params, not swap the lab.
+    if prefer_catalog and catalog_panel:
+        cat_type = panel_type(catalog_panel, kind)
+        text = match_text(answer, query)
+        preferred, params, pack = extract_typed_params(text, kind)
+        use_params = params if (not preferred or preferred == cat_type) else {}
+        use_pack = pack if (not preferred or preferred == cat_type) else ""
+        filled = (
+            normalize_to_template(
+                catalog_panel,
+                kind=kind,
+                class_level=class_level,
+                preferred_type=cat_type,
+                params=use_params,
+                pack=use_pack,
+            )
+            or catalog_panel
+        )
+        return should_emit_panel(filled, answer, kind=kind, query=query) or filled
 
     text = match_text(answer, query)
     if len(text) < 20:

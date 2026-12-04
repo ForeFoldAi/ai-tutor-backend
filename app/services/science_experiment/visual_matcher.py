@@ -24,11 +24,11 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     (re.compile(r"\b(heat\s+transfer|conduction)\b", re.I), "heat-transfer", 85),
     (re.compile(r"\b(water\s+cycle)\b", re.I), "water-cycle", 90),
     (re.compile(r"\b(sound|vibration)\b", re.I), "sound", 85),
-    (re.compile(r"\b(force|motion|newton)\b", re.I), "force-motion", 85),
+    (re.compile(r"\b(force|motion|newton|friction|accelerat|velocity|momentum)\b", re.I), "force-motion", 85),
     (
         re.compile(
             r"\b(pressure|P\s*=\s*F\s*/\s*A|N\s*/\s*cm|exerted\s+by\s+the\s+block|"
-            r"contact\s+area|positions?\s+[AB])\b",
+            r"contact\s+area|positions?\s+[AB]|force\s+and\s+area)\b",
             re.I,
         ),
         "force-pressure-lab",
@@ -36,7 +36,7 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     ),
     (
         re.compile(
-            r"\b(transmission|germs?\b|pathogen|wash\s+(?:my\s+)?hands?|"
+            r"\b(transmission|germs?\b|pathogen|"
             r"spread\s+(?:of\s+)?(?:disease|infection|illness|germs?)|"
             r"how\s+(?:do\s+)?(?:germs|diseases?)\s+spread|airborne|vector-borne|contagious)\b",
             re.I,
@@ -48,7 +48,8 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
         re.compile(
             r"\b(stay\s+healthy|nutritious|nutrition|balanced\s+diet|healthy\s+(?:food|habit)|"
             r"clean\s+water|exercise|body\s+need|hygiene|sanitation|prevention|"
-            r"wash(?:ing)?\s+hands?|disease\s+prevention|keep(?:ing)?\s+(?:clean|healthy))\b",
+            r"wash(?:ing)?\s+(?:my\s+|our\s+|your\s+)?hands?|disease\s+prevention|"
+            r"keep(?:ing)?\s+(?:clean|healthy))\b",
             re.I,
         ),
         "human-body-system-3d",

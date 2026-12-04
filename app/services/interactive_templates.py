@@ -196,7 +196,7 @@ def _extract_science(t: str) -> tuple[str | None, dict[str, float], str]:
         re.I,
     )
     disease_spread = re.search(
-        r"\b(transmission|germs?\b|pathogen|wash\s+(?:my\s+)?hands?|"
+        r"\b(transmission|germs?\b|pathogen|"
         r"spread\s+(?:of\s+)?(?:disease|infection|illness|germs?)|"
         r"how\s+(?:do\s+)?(?:germs|diseases?)\s+spread|airborne|vector-borne|contagious)\b",
         t,
