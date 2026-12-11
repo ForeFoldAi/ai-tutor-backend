@@ -323,6 +323,58 @@ def _save_cached(upload_id: int | str, data: dict) -> None:
         logger.warning("[OUTLINE] cache write %s failed: %s", upload_id, exc)
 
 
+_DANGLING_END_RE = re.compile(r"\b(?:of|in|and|the|for|to|with|from|on|by|a|an|its|their|our|—|-)\s*$", re.I)
+
+
+def _repair_title(title: str, raw_lines: list[str]) -> str:
+    """'Restoration and regeneration of' + next line 'renewable resources' → one title.
+
+    Headings that wrap onto a second line in the PDF reach the outline cut in half.
+    """
+    t = (title or "").strip()
+    if not t or not _DANGLING_END_RE.search(t):
+        return t
+    key = _squash(t)
+    for i, line in enumerate(raw_lines):
+        if _squash(line) != key and not _squash(line).endswith(key):
+            continue
+        for nxt in raw_lines[i + 1:i + 3]:
+            nxt = _norm(nxt)
+            if not nxt:
+                continue
+            if len(nxt.split()) <= 6 and not _SENTENCE_END_RE.search(nxt):
+                return f"{t} {nxt}".strip()
+            break
+        break
+    # No continuation found: drop the dangling word rather than show a cut-off title.
+    return _DANGLING_END_RE.sub("", t).strip(" ,—-")
+
+
+def repair_outline_titles(outline: dict | None, chunks: list[Any]) -> dict | None:
+    """Fix wrapped (cut-off) topic / subtopic titles in a built or cached outline."""
+    if not outline:
+        return outline
+    titles = [t.get("title") or "" for t in outline.get("topics") or []]
+    titles += [s.get("title") or "" for t in outline.get("topics") or [] for s in t.get("subtopics") or []]
+    if not any(_DANGLING_END_RE.search(x.strip()) for x in titles):
+        return outline
+    raw_lines: list[str] = []
+    for doc in sorted(chunks, key=_page):
+        raw_lines.extend(_norm(x) for x in (getattr(doc, "page_content", "") or "").splitlines())
+    raw_lines = [x for x in raw_lines if x]
+    out = dict(outline)
+    topics = []
+    for t in outline.get("topics") or []:
+        t2 = dict(t)
+        t2["title"] = _repair_title(t.get("title") or "", raw_lines)
+        t2["subtopics"] = [
+            {**s, "title": _repair_title(s.get("title") or "", raw_lines)} for s in t.get("subtopics") or []
+        ]
+        topics.append(t2)
+    out["topics"] = topics
+    return out
+
+
 def get_chapter_outline(
     upload_id: int | str,
     chunks: list[Any],
@@ -349,7 +401,7 @@ def get_chapter_outline(
         hit = _mem.get(mkey)
         if hit is not None and (hit[1] is not None or time.monotonic() - hit[0] < _FAIL_RETRY_SEC):
             return hit[1]
-        cached = _load_cached(uid, fp)
+        cached = repair_outline_titles(_load_cached(uid, fp), chunks)
         if cached is not None:
             _mem[mkey] = (time.monotonic(), cached)
             return cached
@@ -366,7 +418,9 @@ def get_chapter_outline(
         except Exception as exc:
             logger.warning("[OUTLINE] LLM failed for upload %s: %s", uid, exc)
             picked = None
-        outline = validate_outline(picked, lines, chapter_name=chapter_name)
+        outline = repair_outline_titles(
+            validate_outline(picked, lines, chapter_name=chapter_name), chunks
+        )
         if outline is None:
             _mem[mkey] = (time.monotonic(), None)
             return None
@@ -391,8 +445,21 @@ def outline_topic_rows(outline: dict | None) -> list[dict[str, str]]:
     for t in (outline or {}).get("topics") or []:
         title = (t.get("title") or "").strip()
         key = topic_key(title)
-        if key:
-            rows.append({"key": key, "title": title, "page": str(t.get("page", ""))})
+        if not key:
+            continue
+        row: dict = {"key": key, "title": title, "page": str(t.get("page", ""))}
+        subs = []
+        for s in t.get("subtopics") or []:
+            st = (s.get("title") or "").strip()
+            sk = topic_key(st)
+            if sk and sk != key:
+                sub_row: dict = {"key": sk, "title": st}
+                if isinstance(s.get("page"), int):
+                    sub_row["page"] = s["page"]
+                subs.append(sub_row)
+        if subs:
+            row["subtopics"] = subs
+        rows.append(row)
     return rows
 
 

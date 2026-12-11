@@ -28,7 +28,13 @@ _TOPICS_LEFT_RE = re.compile(
     r"how\s+many\s+topics?|"
     r"what\s+topics?\s+(?:do\s+i\s+have\s+)?(?:left|remaining)|"
     r"topics?\s+i\s+(?:haven'?t|have\s+not)\s+(?:done|covered|studied)|"
-    r"what(?:'?s|\s+is)\s+left\s+(?:in\s+(?:this\s+)?chapter)?"
+    r"what(?:'?s|\s+is)\s+left\s+(?:in\s+(?:this\s+)?chapter)?|"
+    r"how\s+much\s+(?:of\s+(?:this|the)\s+chapter\s+)?(?:is\s+)?(?:left|remaining)|"
+    r"what(?:'?s|\s+is)\s+remaining|"
+    r"how\s+much\s+(?:have\s+i|did\s+i)\s+(?:completed?|covered?|finished|done)|"
+    r"(?:my|chapter)\s+progress\b|"
+    r"how\s+(?:far|close)\s+am\s+i\b|"
+    r"what\s+should\s+i\s+(?:study|learn|do)\s+next"
     r")",
     re.I,
 )
@@ -39,8 +45,12 @@ _TOPICS_LIST_RE = re.compile(
     r"what\s+topics?\s+(?:are\s+)?(?:present|covered|there|included|in)\b|"
     r"topics?\s+(?:are\s+)?(?:present|covered|included|there)\s+in\b|"
     r"topics?\s+(?:in|of|from|covered\s+in)\s+(?:(?:this|the|current)\s+)?chapter\b|"
-    r"(?:list|name|give)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?topics?\b|"
-    r"(?:show|tell)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?topics?\b|"
+    r"(?:list|name|give|show|tell|display|mention|enumerate|write)\s+(?:out\s+|down\s+)?(?:me\s+)?"
+    r"(?:out\s+)?(?:all\s+)?(?:of\s+)?(?:the\s+|this\s+chapter'?s?\s+|chapter\s+)?"
+    r"(?:main\s+|important\s+|key\s+)?(?:topics?|sub-?\s?topics?)\b|"
+    r"(?:topics?|sub-?topics?)\s+list\b|list\s+of\s+(?:all\s+)?(?:the\s+)?(?:topics?|sub-?topics?)\b|"
+    r"^\s*(?:all\s+)?(?:the\s+)?(?:topics?|sub-?topics?)\s*\??\s*$|"
+    r"which\s+topics?\s+(?:are\s+)?(?:there|in|covered)\b|"
     r"table\s+of\s+contents|chapter\s+contents?\b|"
     r"what\s+(?:is|are)\s+(?:the\s+)?(?:main\s+)?topics?\b"
     r")",
@@ -128,7 +138,7 @@ def _load_chapter_chunks(
 
 
 _SENTENCE_FRAGMENT_TOPIC_RE = re.compile(
-    r"^(?:if|when|now|as|for|with|from|after|before|by|m\.|cm\b|mm\b)|"
+    r"^(?:(?:if|when|now|as|for|with|from|after|before|by)\b|m\.|cm\b|mm\b)|"
     r"\b(?:now you|familiar with|is placed|is located|in size|"
     r"the position,\s*size|table\b)\b",
     re.I,
@@ -158,7 +168,9 @@ def _is_usable_section_number(num: str) -> bool:
     return True
 
 
-def _is_usable_topic_title(title: str, *, chapter_name: str = "") -> bool:
+def _is_usable_topic_title(title: str, *, chapter_name: str = "", numbered: bool = False) -> bool:
+    """numbered: the title came with a section number (6.1 Pressure) — a real heading, so
+    one-word titles and comma lists ("Storms, Thunderstorms, and Lightning") are fine."""
     from app.services.section_heading import normalize_heading_line
 
     t = normalize_heading_line(title or "")
@@ -167,7 +179,7 @@ def _is_usable_topic_title(title: str, *, chapter_name: str = "") -> bool:
     t = re.sub(r"^\d+(?:\.\d+)+\s+", "", t).strip()
     if len(t) < 4 or len(t) > 80:
         return False
-    if t.count(",") >= 2:
+    if t.count(",") >= 2 and not (numbered and t.count(",") <= 3 and len(t) <= 60):
         return False  # place/name dumps
     if _NOISE_TOPIC_RE.match(t) or is_pedagogy_box_text(t):
         return False
@@ -180,6 +192,8 @@ def _is_usable_topic_title(title: str, *, chapter_name: str = "") -> bool:
         return False
     # Drop truncated / too-thin titles ("The Big", "A Note")
     words = [w for w in re.findall(r"[A-Za-z0-9']+", t) if w.lower() not in {"a", "an", "the", "of", "and", "in", "to"}]
+    if numbered:
+        return len(words) >= 2 or (len(words) == 1 and len(words[0]) >= 4)
     if len(words) < 2 and len(t) < 12:
         return False
     if len(words) == 1 and len(words[0]) < 5:
@@ -298,6 +312,10 @@ def _looks_like_heading(title: str) -> bool:
     return sum(1 for w in words if w[0].isupper()) / len(words) >= 0.7
 
 
+_TOPICS_CACHE: dict[tuple, tuple[float, list[dict[str, Any]]]] = {}
+_TOPICS_CACHE_TTL_SEC = 600.0
+
+
 def list_chapter_topics(
     *,
     chapter_id: int,
@@ -305,8 +323,69 @@ def list_chapter_topics(
     class_level: str = "",
     subject_name: str = "",
     chapter_name: str = "",
-) -> list[dict[str, str]]:
-    """Return durable topic list for a chapter from textbook headings."""
+) -> list[dict[str, Any]]:
+    """Chapter topics in book order: ``{key, title, section_number?, subtopics?: [{key, title}]}``.
+
+    Cached for a few minutes: every chat turn and the learning overview ask for it, and
+    building it reads every chunk of the chapter.
+    """
+    import copy
+    import time
+
+    ck = (int(chapter_id or 0), board, class_level, subject_name, chapter_name)
+    hit = _TOPICS_CACHE.get(ck)
+    now = time.monotonic()
+    if hit is not None and now - hit[0] < _TOPICS_CACHE_TTL_SEC:
+        return copy.deepcopy(hit[1])
+    topics = _build_chapter_topics(
+        chapter_id=chapter_id,
+        board=board,
+        class_level=class_level,
+        subject_name=subject_name,
+        chapter_name=chapter_name,
+    )
+    if topics:
+        if len(_TOPICS_CACHE) > 512:
+            _TOPICS_CACHE.clear()
+        _TOPICS_CACHE[ck] = (now, copy.deepcopy(topics))
+    return topics
+
+
+def clear_topics_cache() -> None:
+    _TOPICS_CACHE.clear()
+
+
+def _contiguous_sections(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the run of main sections 1.1, 1.2, 1.3 …; drop stray far numbers.
+
+    Figure captions (9.7, 9.16) parse like sections. A real section follows the previous one
+    (gap of at most 2); a caption number jumps ahead. Real sections 1.7, 1.8 … are kept.
+    """
+    def minor(r: dict[str, Any]) -> int:
+        try:
+            return int(str(r.get("section_number") or "").split(".")[1])
+        except (ValueError, IndexError):
+            return 10**6
+
+    ordered = sorted(rows, key=minor)
+    kept: list[dict[str, Any]] = []
+    last = 0
+    for r in ordered:
+        m = minor(r)
+        if m - last <= 2:
+            kept.append(r)
+            last = m
+    return kept if len(kept) >= 2 else rows
+
+
+def _build_chapter_topics(
+    *,
+    chapter_id: int,
+    board: str = "",
+    class_level: str = "",
+    subject_name: str = "",
+    chapter_name: str = "",
+) -> list[dict[str, Any]]:
     from app.services.section_heading import normalize_heading_line, parse_heading_line
 
     chunks = _load_chapter_chunks(
@@ -360,7 +439,7 @@ def list_chapter_topics(
             title = _title_display(getattr(h, "title", "") or "")
             # Trim trailing prose glued onto headings by OCR.
             title = re.split(r"\bNow you\b|\bTable\b", title, maxsplit=1)[0].strip(" -:,")
-            if not _is_usable_topic_title(title, chapter_name=chapter_name):
+            if not _is_usable_topic_title(title, chapter_name=chapter_name, numbered=bool(num)):
                 continue
             # One-dot figure captions tend to be long sentence-like titles.
             if num.count(".") == 1 and (
@@ -381,38 +460,31 @@ def list_chapter_topics(
         return rows
 
     out = _collect(main, limit=40)
-    # Prefer the dense low band (9.1–9.3); drop figure numbers (9.7+).
     if len(out) >= 2:
-        try:
-            low = [r for r in out if int(r["section_number"].split(".")[1]) <= 6]
-            if len(low) >= 2:
-                out = low
-        except (ValueError, IndexError, KeyError):
-            pass
+        out = _contiguous_sections(out)
 
+    # Subsections (9.2.1) belong under their section as subtopics.
     parent_nums = {r["section_number"] for r in out if r.get("section_number")}
-    if len(out) < 5 and parent_nums:
-        have = {r["key"] for r in out}
-        child_pool = [
-            h for h in sub
-            if any(_num(h).startswith(p + ".") for p in parent_nums)
-        ]
-        # Prefer concrete idea topics (glass slab, lenses) over formula dumps.
-        light = []
-        heavy = []
-        for row in _collect(child_pool, limit=40):
-            if row["key"] in have:
-                continue
-            if _HEAVY_SUBTOPIC_RE.search(row.get("title") or ""):
-                heavy.append(row)
-            else:
-                light.append(row)
-        # Prefer concrete idea topics; only use formula/sign dumps if still too thin.
-        for row in light if len(light) + len(out) >= 5 else (light + heavy):
+    have = {r["key"] for r in out}
+    child_rows = [
+        r for r in _collect(
+            [h for h in sub if any(_num(h).startswith(p + ".") for p in parent_nums)], limit=60
+        )
+        if r["key"] not in have
+    ]
+    by_num = {r["section_number"]: r for r in out if r.get("section_number")}
+    for c in sorted(child_rows, key=lambda t: _section_sort_key(t.get("section_number") or "", t.get("title") or "")):
+        parent = by_num.get(".".join(str(c.get("section_number") or "").split(".")[:2]))
+        if parent is None:
+            continue
+        subs = parent.setdefault("subtopics", [])
+        if len(subs) < 8:
+            subs.append({"key": c["key"], "title": c["title"], "section_number": c["section_number"]})
+    # A thin list of sections with no subsections at all: promote light subsections as topics.
+    if len(out) < 3 and not any(r.get("subtopics") for r in out):
+        light = [r for r in child_rows if not _HEAVY_SUBTOPIC_RE.search(r.get("title") or "")]
+        for row in light[: 9 - len(out)]:
             out.append(row)
-            have.add(row["key"])
-            if len(out) >= 9:
-                break
     out.sort(key=lambda t: _section_sort_key(t.get("section_number") or "", t.get("title") or ""))
     # Numbered books (1.1, 1.2 …) keep their section list unchanged.
     if sum(1 for r in out if r.get("section_number")) >= 2:
@@ -453,7 +525,18 @@ def _outline_topic_rows(
     except Exception:
         logger.exception("chapter outline failed for %s", chapter_id)
         return []
-    return [{"key": r["key"], "title": r["title"]} for r in outline_topic_rows(outline)]
+    rows: list[dict[str, Any]] = []
+    for r in outline_topic_rows(outline):
+        row: dict[str, Any] = {"key": r["key"], "title": r["title"]}
+        if str(r.get("page") or "").isdigit():
+            row["page"] = int(r["page"])
+        if r.get("subtopics"):
+            row["subtopics"] = [
+                {"key": x["key"], "title": x["title"], **({"page": x["page"]} if x.get("page") else {})}
+                for x in r["subtopics"]
+            ]
+        rows.append(row)
+    return rows
 
 
 def chapter_outline_and_chunks(
@@ -543,43 +626,261 @@ def _unnumbered_concept_topics(chunks: list[Any], *, chapter_name: str) -> list[
     return rows
 
 
+def iter_topic_units(topics: list[dict[str, Any]]):
+    """(topic, unit) pairs: each subtopic of a topic, or the topic itself when it has none."""
+    for t in topics or []:
+        subs = [s for s in (t.get("subtopics") or []) if s.get("key")]
+        if subs:
+            for s in subs:
+                yield t, s
+        else:
+            yield t, t
+
+
+def all_topic_keys(topics: list[dict[str, Any]]) -> set[str]:
+    keys: set[str] = set()
+    for t in topics or []:
+        if t.get("key"):
+            keys.add(t["key"])
+        for s in t.get("subtopics") or []:
+            if s.get("key"):
+                keys.add(s["key"])
+    return keys
+
+
+def topic_fraction(topic: dict[str, Any], covered: set[str]) -> float:
+    """1.0 when the topic is done: matched itself, or every one of its subtopics touched."""
+    if topic.get("key") in covered:
+        return 1.0
+    subs = [s for s in (topic.get("subtopics") or []) if s.get("key")]
+    if not subs:
+        return 0.0
+    return sum(1 for s in subs if s["key"] in covered) / len(subs)
+
+
+def coverage_pct(topics: list[dict[str, Any]], covered: list[str] | set[str], *, completed: bool) -> int:
+    """Chapter % = average topic completion (subtopics give partial credit). 100 only when done."""
+    if completed:
+        return 100
+    if not topics:
+        return 0
+    cov = set(covered or [])
+    fracs = [topic_fraction(t, cov) for t in topics]
+    if all(f >= 1.0 for f in fracs):
+        return 100
+    return min(99, int(round(100 * sum(fracs) / len(topics))))
+
+
 def match_topic_keys_for_query(
     query: str,
-    topics: list[dict[str, str]],
+    topics: list[dict[str, Any]],
     *,
     scope_title: str | None = None,
 ) -> list[str]:
-    """Match student question to chapter topic keys."""
+    """Topic / subtopic keys this question is about.
+
+    Matches subtopics too ("explain renewable resources" → *Renewable resources*). When the
+    question fits several topics equally ("what is natural resources" vs three titles that
+    all say "natural resources") nothing is credited from the wording: the retrieved section
+    (``scope_title``) decides instead of the first title in the list.
+    """
+    candidates: list[dict[str, Any]] = []
+    for t in topics or []:
+        candidates.append(t)
+        candidates.extend(s for s in (t.get("subtopics") or []) if s.get("key"))
+
+    def _best(text: str) -> tuple[list[str], float]:
+        best = 0.0
+        keys: list[str] = []
+        for c in candidates:
+            score = title_match_score(text, c.get("title") or "")
+            if score > best + 1e-9:
+                best, keys = score, [c["key"]]
+            elif best > 0 and abs(score - best) <= 1e-9 and c["key"] not in keys:
+                keys.append(c["key"])
+        return keys, best
+
     matched: list[str] = []
     if scope_title:
         sk = topic_key(scope_title)
-        if any(t["key"] == sk for t in topics):
+        if any(c["key"] == sk for c in candidates):
             matched.append(sk)
         else:
-            # Scope title may be a child of a listed topic — fuzzy attach
-            best_key = ""
-            best = 0.0
-            for t in topics:
-                score = title_match_score(scope_title, t["title"])
-                if score > best:
-                    best = score
-                    best_key = t["key"]
-            if best_key and best >= _MIN_MATCH_SCORE:
-                matched.append(best_key)
+            keys, best = _best(scope_title)
+            if best >= _MIN_MATCH_SCORE and len(keys) == 1:
+                matched.append(keys[0])
 
-    best_key = ""
-    best = 0.0
-    for t in topics:
-        score = title_match_score(query, t["title"])
-        if score > best:
-            best = score
-            best_key = t["key"]
-    if best_key and best >= _MIN_MATCH_SCORE and best_key not in matched:
-        matched.append(best_key)
+    keys, best = _best(query)
+    if best >= _MIN_MATCH_SCORE and len(keys) == 1 and keys[0] not in matched:
+        matched.append(keys[0])
     return matched
 
 
+def topic_keys_for_pages(topics: list[dict[str, Any]], pages: list[int]) -> list[str]:
+    """The topic (or subtopic) whose textbook pages hold the passage the answer came from.
+
+    Used when the question's wording fits no single title ("what is natural resources").
+    Only outline-based topics carry pages; numbered sections return [].
+    """
+    paged = [t for t in topics or [] if isinstance(t.get("page"), int)]
+    if not paged or not pages:
+        return []
+    from collections import Counter
+
+    votes: Counter[str] = Counter()
+    first_page = min(t["page"] for t in paged)
+    for p in pages:
+        topic = None
+        for t in paged:
+            if t["page"] <= p:
+                topic = t
+        if topic is None and p < first_page:
+            topic = min(paged, key=lambda t: t["page"])  # chapter opening → first topic
+        if topic is None:
+            continue
+        subs = [s for s in (topic.get("subtopics") or []) if isinstance(s.get("page"), int)]
+        if topic.get("subtopics"):
+            sub = None
+            for s in subs:
+                if s["page"] <= p:
+                    sub = s
+            # Text before the first subtopic belongs to the topic's intro, not a part.
+            if sub is not None:
+                votes[sub["key"]] += 1
+        else:
+            votes[topic["key"]] += 1
+    if not votes:
+        return []
+    key, n = votes.most_common(1)[0]
+    return [key] if n * 2 > len(pages) else []
+
+
+def turn_topic_keys(
+    query: str,
+    topics: list[dict[str, Any]],
+    *,
+    scope_title: str | None = None,
+    doc_pages: list[int] | None = None,
+    extra_keys: list[str] | None = None,
+) -> list[str]:
+    """Topic / subtopic keys this turn taught (wording first, then where the answer came from)."""
+    keys = match_topic_keys_for_query(query, topics, scope_title=scope_title) if query else []
+    if not keys and doc_pages:
+        keys = topic_keys_for_pages(topics, doc_pages)
+    for k in extra_keys or []:
+        if k not in keys:
+            keys.append(k)
+    return keys
+
+
+def topic_pointer(topics: list[dict[str, Any]], key: str | None) -> dict[str, Any] | None:
+    """{"topic_key", "topic", "subtopic_key", "subtopic"} for a topic or subtopic key."""
+    if not key:
+        return None
+    for t in topics or []:
+        if t.get("key") == key:
+            return {"topic_key": t["key"], "topic": t.get("title"), "subtopic_key": None, "subtopic": None}
+        for sub in t.get("subtopics") or []:
+            if sub.get("key") == key:
+                return {
+                    "topic_key": t.get("key"),
+                    "topic": t.get("title"),
+                    "subtopic_key": sub["key"],
+                    "subtopic": sub.get("title"),
+                }
+    return None
+
+
+def current_topic_key(topics: list[dict[str, Any]], covered: list[str]) -> str | None:
+    """The topic or part studied most recently (covered keys are kept in study order)."""
+    valid = all_topic_keys(topics)
+    for k in reversed(list(covered or [])):
+        if k in valid:
+            return k
+    return None
+
+
+def next_topic_pointer(
+    topics: list[dict[str, Any]], covered: list[str] | set[str], current_key: str | None, *, completed: bool = False
+) -> dict[str, Any] | None:
+    """First unfinished topic / part after the current one, in book order (wraps to the start)."""
+    if completed:
+        return None
+    cov = set(covered or [])
+    units = list(iter_topic_units(topics))
+    if not units:
+        return None
+
+    def _done(t: dict[str, Any], u: dict[str, Any]) -> bool:
+        return u.get("key") in cov or t.get("key") in cov
+
+    pos = -1
+    if current_key:
+        for i, (t, u) in enumerate(units):
+            if u.get("key") == current_key or t.get("key") == current_key:
+                pos = i  # last unit of a topic studied as a whole
+    order = list(range(pos + 1, len(units))) + list(range(0, pos + 1))
+    for i in order:
+        t, u = units[i]
+        if not _done(t, u):
+            return topic_pointer(topics, u.get("key"))
+    return None
+
+
+def turn_topic_tag(
+    *,
+    query: str,
+    chapter_ids: list[str] | None,
+    subject_name: str = "",
+    chapter: str = "",
+    board: str = "",
+    class_level: str = "",
+    scope_title: str | None = None,
+    doc_pages: list[int] | None = None,
+    extra_keys: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Which topic / part a reply belongs to, for the chip on the answer. Fail-open."""
+    if not chapter_ids:
+        return None
+    try:
+        chapter_id = int(str(chapter_ids[0]).strip())
+    except (TypeError, ValueError):
+        return None
+    try:
+        if not (board and class_level and subject_name and chapter):
+            from app.core.database import SessionLocal
+
+            with SessionLocal() as db:
+                meta = resolve_chapter_meta_from_upload(db, chapter_id)
+            board = board or meta.get("board") or ""
+            class_level = class_level or meta.get("class_level") or ""
+            subject_name = subject_name or meta.get("subject_name") or ""
+            chapter = chapter or meta.get("chapter_name") or ""
+        topics = list_chapter_topics(
+            chapter_id=chapter_id,
+            board=board,
+            class_level=class_level,
+            subject_name=subject_name,
+            chapter_name=chapter,
+        )
+        keys = turn_topic_keys(
+            query, topics, scope_title=scope_title, doc_pages=doc_pages, extra_keys=extra_keys
+        )
+        if not keys:
+            return None
+        tag = topic_pointer(topics, keys[0])
+        if tag and len(keys) > 1:
+            last = topic_pointer(topics, keys[-1])
+            if last and last.get("topic_key") != tag.get("topic_key"):
+                tag["through_topic"] = last.get("topic")
+        return tag
+    except Exception:
+        logger.debug("turn_topic_tag failed", exc_info=True)
+        return None
+
+
 def _recompute_pct(topics_total: int, covered: list[str], *, completed: bool) -> int:
+    """Flat % for callers without the topic list (one unit per topic)."""
     if completed:
         return 100
     if topics_total <= 0:
@@ -597,6 +898,7 @@ def ensure_progress_row(
     scope_key: str,
     board: str = "",
     class_level: str = "",
+    topics: list[dict[str, Any]] | None = None,
 ) -> StudentChapterProgress:
     from datetime import UTC, datetime
 
@@ -608,13 +910,14 @@ def ensure_progress_row(
             StudentChapterProgress.chapter_id == chapter_id,
         )
     )
-    topics = list_chapter_topics(
-        chapter_id=chapter_id,
-        board=board,
-        class_level=class_level,
-        subject_name=subject_name,
-        chapter_name=chapter_name or "",
-    )
+    if topics is None:
+        topics = list_chapter_topics(
+            chapter_id=chapter_id,
+            board=board,
+            class_level=class_level,
+            subject_name=subject_name,
+            chapter_name=chapter_name or "",
+        )
     now = datetime.now(UTC)
     if row is None:
         row = StudentChapterProgress(
@@ -641,12 +944,67 @@ def ensure_progress_row(
             row.topics_total = len(topics)
         if row.status != "completed":
             row.status = "in_progress"
-        row.progress_pct = _recompute_pct(
-            row.topics_total or 0,
-            list(row.covered_topics or []),
-            completed=row.status == "completed",
-        )
+        if topics:
+            row.progress_pct = coverage_pct(
+                topics, list(row.covered_topics or []), completed=row.status == "completed"
+            )
+        else:
+            row.progress_pct = _recompute_pct(
+                row.topics_total or 0,
+                list(row.covered_topics or []),
+                completed=row.status == "completed",
+            )
     db.flush()
+    return row
+
+
+def mark_topic_keys_covered(
+    db: Session,
+    *,
+    user_id: int,
+    chapter_id: int,
+    keys: list[str],
+    topics: list[dict[str, Any]],
+    subject_name: str,
+    chapter_name: str | None,
+    scope_key: str,
+    board: str = "",
+    class_level: str = "",
+) -> StudentChapterProgress:
+    """Add keys to the row, drop keys no longer in the chapter's topic list, recompute %."""
+    from datetime import UTC, datetime
+
+    row = ensure_progress_row(
+        db,
+        user_id=user_id,
+        chapter_id=chapter_id,
+        subject_name=subject_name,
+        chapter_name=chapter_name,
+        scope_key=scope_key,
+        board=board,
+        class_level=class_level,
+        topics=topics,
+    )
+    valid = all_topic_keys(topics)
+    old = list(row.covered_topics or [])
+    covered = [k for k in old if k in valid] if valid else old
+    # The last key is where the student is now: a topic studied again moves to the end.
+    for k in keys:
+        if k in valid:
+            if k in covered:
+                covered.remove(k)
+            covered.append(k)
+    if covered != old or row.topics_total != len(topics):
+        row.covered_topics = covered
+        row.topics_total = len(topics)
+        if row.status == "completed":
+            row.progress_pct = 100
+        else:
+            row.progress_pct = coverage_pct(topics, covered, completed=False)
+            if topics and row.progress_pct >= 100:
+                row.status = "completed"
+                row.completed_at = datetime.now(UTC)
+        db.flush()
     return row
 
 
@@ -662,6 +1020,8 @@ def mark_query_topics_covered(
     board: str = "",
     class_level: str = "",
     scope_title: str | None = None,
+    extra_keys: list[str] | None = None,
+    doc_pages: list[int] | None = None,
 ) -> StudentChapterProgress | None:
     """Record topics touched by this question; update progress_pct."""
     try:
@@ -682,44 +1042,49 @@ def mark_query_topics_covered(
                 scope_key=scope_key,
                 board=board,
                 class_level=class_level,
+                topics=topics,
             )
-
-        keys = match_topic_keys_for_query(query, topics, scope_title=scope_title)
-        row = ensure_progress_row(
+        keys = turn_topic_keys(
+            query, topics, scope_title=scope_title, doc_pages=doc_pages, extra_keys=extra_keys
+        )
+        return mark_topic_keys_covered(
             db,
             user_id=user_id,
             chapter_id=chapter_id,
+            keys=keys,
+            topics=topics,
             subject_name=subject_name,
             chapter_name=chapter_name,
             scope_key=scope_key,
             board=board,
             class_level=class_level,
         )
-        covered = list(row.covered_topics or [])
-        changed = False
-        for k in keys:
-            if k not in covered:
-                covered.append(k)
-                changed = True
-        if changed or row.topics_total != len(topics):
-            row.covered_topics = covered
-            row.topics_total = len(topics)
-            if row.status == "completed":
-                row.progress_pct = 100
-            else:
-                row.progress_pct = _recompute_pct(len(topics), covered, completed=False)
-                # Auto-complete when all topics covered
-                if len(set(covered)) >= len(topics) and topics:
-                    from datetime import UTC, datetime
-
-                    row.status = "completed"
-                    row.completed_at = datetime.now(UTC)
-                    row.progress_pct = 100
-            db.flush()
-        return row
     except Exception:
         logger.exception("mark_query_topics_covered failed chapter_id=%s", chapter_id)
         return None
+
+
+def _topic_view(topic: dict[str, Any], covered: set[str], *, completed: bool) -> dict[str, Any]:
+    frac = 1.0 if completed else topic_fraction(topic, covered)
+    view: dict[str, Any] = {
+        "key": topic.get("key"),
+        "title": topic.get("title"),
+        "done": frac >= 1.0,
+        "progress_pct": int(round(100 * frac)),
+    }
+    if topic.get("section_number"):
+        view["section_number"] = topic["section_number"]
+    subs = topic.get("subtopics") or []
+    if subs:
+        view["subtopics"] = [
+            {
+                "key": s.get("key"),
+                "title": s.get("title"),
+                "done": completed or s.get("key") in covered or topic.get("key") in covered,
+            }
+            for s in subs
+        ]
+    return view
 
 
 def chapter_topic_snapshot(
@@ -732,7 +1097,11 @@ def chapter_topic_snapshot(
     board: str = "",
     class_level: str = "",
 ) -> dict[str, Any]:
-    """Topics total/covered/remaining + progress for API or tutor answers."""
+    """Topics total/covered/remaining + progress for API or tutor answers.
+
+    ``covered`` / ``remaining`` hold whole topics; ``topics`` holds every topic with its
+    subtopics and done flags (for the checklist).
+    """
     from sqlalchemy import select
 
     topics = list_chapter_topics(
@@ -748,20 +1117,20 @@ def chapter_topic_snapshot(
             StudentChapterProgress.chapter_id == chapter_id,
         )
     )
-    covered_keys = set(row.covered_topics or []) if row else set()
-    if row and row.status == "completed":
-        covered = list(topics)
-        remaining: list[dict[str, str]] = []
-        pct = 100
-    else:
-        covered = [t for t in topics if t["key"] in covered_keys]
-        remaining = [t for t in topics if t["key"] not in covered_keys]
-        pct = int(row.progress_pct) if row else 0
-        if topics and not row:
-            pct = 0
-        elif topics:
-            pct = min(100 if not remaining else 99, int(round(100 * len(covered) / len(topics))))
-
+    covered_list = list(row.covered_topics or []) if row else []
+    covered_keys = set(covered_list)
+    completed = bool(row and row.status == "completed")
+    views = [_topic_view(t, covered_keys, completed=completed) for t in topics]
+    cur_key = current_topic_key(topics, covered_list)
+    current = topic_pointer(topics, cur_key)
+    nxt = next_topic_pointer(topics, covered_keys, cur_key, completed=completed)
+    for v in views:
+        v["current"] = bool(current and v.get("key") == current["topic_key"])
+        for sv in v.get("subtopics") or []:
+            sv["current"] = bool(current and current.get("subtopic_key") and sv.get("key") == current["subtopic_key"])
+    covered = [t for t, v in zip(topics, views) if v["done"]]
+    remaining = [t for t, v in zip(topics, views) if not v["done"]]
+    pct = coverage_pct(topics, covered_keys, completed=completed) if topics else (100 if completed else 0)
     return {
         "topics_total": len(topics),
         "topics_covered": len(covered),
@@ -769,7 +1138,15 @@ def chapter_topic_snapshot(
         "covered": covered,
         "remaining": remaining,
         "all_topics": topics,
+        "topics": views,
         "status": (row.status if row else "not_started"),
+        "current": current,
+        "next": nxt,
+        "last_studied_at": (row.last_accessed_at.isoformat() if row and row.last_accessed_at else None),
+        # "Mark complete" pressed before the topics were actually covered.
+        "self_marked": bool(
+            completed and topics and coverage_pct(topics, covered_keys, completed=False) < 100
+        ),
     }
 
 
@@ -793,15 +1170,22 @@ def format_chapter_topics_list_answer(
             "Try asking about a specific idea from the chapter, or open the chapter again after it finishes indexing."
         )
 
-    def _label(t: dict[str, str]) -> str:
+    def _label(t: dict[str, Any]) -> str:
         title = (t.get("title") or "").strip()
         num = (t.get("section_number") or "").strip()
         return f"{num} {title}".strip() if num else title
 
+    def _sub_titles(t: dict[str, Any]) -> list[str]:
+        return [(s.get("title") or "").strip() for s in (t.get("subtopics") or []) if (s.get("title") or "").strip()]
+
     if spoken:
         parts = [f"This chapter, {chapter_label}, has {n} main topics."]
         for i, t in enumerate(clean[:25], start=1):
-            parts.append(f"Topic {i}: {_label(t)}.")
+            subs = _sub_titles(t)
+            line = f"Topic {i}: {_label(t)}."
+            if subs:
+                line += " It covers " + ", ".join(subs[:-1]) + (" and " if len(subs) > 1 else "") + subs[-1] + "."
+            parts.append(line)
         if n > 25:
             parts.append(f"And {n - 25} more after that.")
         parts.append("Which topic should we start with?")
@@ -810,6 +1194,8 @@ def format_chapter_topics_list_answer(
     lines = [f"**Topics in {chapter_label}** ({n}):", ""]
     for i, t in enumerate(clean[:40], start=1):
         lines.append(f"{i}. {_label(t)}")
+        for sub in _sub_titles(t):
+            lines.append(f"   - {sub}")
     if n > 40:
         lines.append(f"…and {n - 40} more.")
     lines.append("")
@@ -935,6 +1321,7 @@ def format_topics_left_answer(snapshot: dict[str, Any], *, chapter_label: str = 
     remaining = snapshot.get("remaining") or []
     covered = snapshot.get("covered") or []
     pct = int(snapshot.get("progress_pct") or 0)
+    views = {v.get("key"): v for v in (snapshot.get("topics") or [])}
 
     if total == 0:
         return (
@@ -944,7 +1331,8 @@ def format_topics_left_answer(snapshot: dict[str, Any], *, chapter_label: str = 
 
     left = len(remaining)
     lines = [
-        f"In {chapter_label} there are {total} topics. You have covered {len(covered)} ({pct}%).",
+        f"In {chapter_label} there are {total} topics. You have finished {len(covered)} — "
+        f"the chapter is {pct}% done.",
     ]
     if left == 0:
         lines.append("You have covered all topics in this chapter. Great work!")
@@ -952,14 +1340,38 @@ def format_topics_left_answer(snapshot: dict[str, Any], *, chapter_label: str = 
 
     lines.append(f"Topics left ({left}):")
     for i, t in enumerate(remaining[:20], start=1):
-        lines.append(f"{i}. {t['title']}")
+        v = views.get(t.get("key")) or {}
+        subs_left = [s["title"] for s in (v.get("subtopics") or []) if not s.get("done")]
+        subs_all = v.get("subtopics") or []
+        if subs_all and len(subs_left) < len(subs_all):
+            lines.append(f"{i}. {t['title']} (part done — still: {', '.join(subs_left)})")
+        else:
+            lines.append(f"{i}. {t['title']}")
     if left > 20:
         lines.append(f"…and {left - 20} more.")
     if covered:
         lines.append("Already covered:")
         for i, t in enumerate(covered[:8], start=1):
             lines.append(f"{i}. {t['title']}")
+    cur = snapshot.get("current") or None
+    nxt = snapshot.get("next") or None
+    lines.append("")
+    if cur:
+        lines.append(f"Last time you studied: {pointer_label(cur)}.")
+    if nxt:
+        lines.append(f"Want to continue with “{pointer_label(nxt)}”?")
+    else:
+        lines.append(f"Want to start with “{remaining[0]['title']}”?")
     return "\n".join(lines)
+
+
+def pointer_label(p: dict[str, Any] | None) -> str:
+    """'Categories of Natural Resources › Renewable resources' (or just the topic)."""
+    if not p:
+        return ""
+    if p.get("subtopic"):
+        return f"{p.get('topic')} › {p['subtopic']}"
+    return str(p.get("topic") or "")
 
 
 def try_topics_left_reply(
@@ -1004,8 +1416,14 @@ def record_turn_topic_progress(
     board: str = "",
     class_level: str = "",
     scope_title: str | None = None,
+    extra_keys: list[str] | None = None,
+    doc_pages: list[int] | None = None,
 ) -> None:
-    """Fail-open: mark matched chapter topics covered for this tutoring turn."""
+    """Fail-open: mark matched chapter topics covered for this tutoring turn.
+
+    ``extra_keys``: topic keys taught this turn regardless of wording (a chapter walkthrough
+    part credits the topics it walked through).
+    """
     if not chapter_ids or not student_user_id:
         return
     try:
@@ -1035,6 +1453,8 @@ def record_turn_topic_progress(
                 board=board or meta.get("board") or "",
                 class_level=class_level or meta.get("class_level") or "",
                 scope_title=scope_title,
+                extra_keys=extra_keys,
+                doc_pages=doc_pages,
             )
             db.commit()
         except Exception:
@@ -1074,3 +1494,37 @@ if __name__ == "__main__":
     ans = format_topics_left_answer(snap, chapter_label="Weather")
     assert "Topics left (2)" in ans and "Wind" in ans
     print("topic_progress self-check ok")
+
+
+def resume_snapshot(
+    *,
+    student_user_id: int | str,
+    chapter_ids: list[str] | None,
+    subject_name: str = "",
+    chapter: str = "",
+    board: str = "",
+    class_level: str = "",
+) -> dict[str, Any] | None:
+    """Progress + where the student stopped, for a welcome line. Fail-open (None)."""
+    try:
+        uid = int(str(student_user_id))
+        chapter_id = int(str((chapter_ids or [""])[0]).strip())
+    except (TypeError, ValueError):
+        return None
+    try:
+        from app.core.database import SessionLocal
+
+        with SessionLocal() as db:
+            meta = resolve_chapter_meta_from_upload(db, chapter_id)
+            return chapter_topic_snapshot(
+                db,
+                user_id=uid,
+                chapter_id=chapter_id,
+                subject_name=subject_name or meta.get("subject_name") or "",
+                chapter_name=chapter or meta.get("chapter_name"),
+                board=board or meta.get("board") or "",
+                class_level=class_level or meta.get("class_level") or "",
+            )
+    except Exception:
+        logger.debug("resume_snapshot failed", exc_info=True)
+        return None

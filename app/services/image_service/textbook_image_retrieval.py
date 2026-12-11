@@ -895,7 +895,21 @@ def _payload_row(
     from app.services.image_service.caption_search import caption_looks_broken, tidy_caption
 
     effective_caption = tidy_caption(effective_caption) or effective_caption
+    if getattr(im, "figure_number", None):
+        from app.services.image_service.printed_captions import repair_caption
+
+        # "Force between" → "Force between two ring magnets" (the chapter text has it whole).
+        effective_caption = repair_caption(
+            effective_caption, getattr(im, "upload", None), getattr(im, "figure_number", None)
+        )
     chapter_title = getattr(im, "chapter_title", None) or getattr(getattr(im, "upload", None), "chapter", None)
+    if getattr(im, "figure_number", None):
+        from app.services.image_service.caption_search import caption_is_page_text
+
+        # "Activity 10.4: Let us experiment …" / "2. shows three situations…" as a caption:
+        # show just "Fig. 10.8" rather than the wrong text.
+        if caption_is_page_text(effective_caption, chapter_title):
+            effective_caption = ""
     hide_title = False
     if not getattr(im, "figure_number", None) and caption_looks_broken(effective_caption, chapter_title):
         # No printed caption to fall back on: show the picture with its page, not OCR junk.
@@ -1224,6 +1238,28 @@ def _activity_match_rank(im: TextbookImage) -> tuple[int, int]:
     in_label = 1 if _ACTIVITY_NUM_RE.search(f"{cap} {title}") else 0
     role_hit = 1 if role == "activity" else 0
     return (in_label, role_hit)
+
+
+def chapter_figure_number_prefixes(chapter_ids: list[str] | None) -> set[str]:
+    """Leading numbers of the chapter's figures ({"1"} when they run Fig. 1.1 … 1.21).
+
+    Tells a real figure whose image was not extracted (Fig. 1.17) apart from one that
+    belongs to another chapter (Fig. 2.7).
+    """
+    if not chapter_ids:
+        return set()
+    out: set[str] = set()
+    with SessionLocal() as db:
+        uploads = _load_uploads(db, chapter_ids)
+        if not uploads:
+            return out
+        images = _list_images(db, list(uploads.keys()))
+        _attach_upload_refs(images, uploads)
+        for im in images:
+            num = str(_resolved_figure_number(im) or "").strip()
+            if num:
+                out.add(num.split(".")[0])
+    return out
 
 
 def chapter_figures_by_number(

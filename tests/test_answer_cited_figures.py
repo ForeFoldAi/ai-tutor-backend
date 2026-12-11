@@ -215,3 +215,58 @@ def test_multi_cite_in_answer():
             )
         )
     assert [x["figure_number"] for x in out] == ["2.12", "2.16"]
+
+
+def test_figure_number_phrasings_detected():
+    from app.services.image_service.image_intent_extractor import figure_numbers_cited_in_text as f
+
+    assert f("check figure no 2.7") == ["2.7"]
+    assert f("see Figure No. 2.7.") == ["2.7"]
+    assert f("Figure-2.7") == ["2.7"]
+    assert f("Figs. 2.7 and 2.8") == ["2.7", "2.8"]
+    assert f("Figures 2.7, 2.8 and 2.9") == ["2.7", "2.8", "2.9"]
+    assert f("configure 3 things") == []
+
+
+def test_unknown_figure_cites_are_scrubbed(monkeypatch):
+    from app.services.chat_service import images
+
+    monkeypatch.setattr(
+        images,
+        "_db_figures_for_numbers",
+        lambda _ids, nums: [{"figure_number": n} for n in nums if n.startswith("1.") and n != "1.17"],
+    )
+    monkeypatch.setattr(images, "_chapter_figure_prefixes", lambda _ids: {"1"})
+    s = images.scrub_unknown_figure_cites
+    # A real chapter figure without an extracted image keeps its name.
+    assert s("Fig. 1.17 shows the groundwater map.", ["32"]) == "Fig. 1.17 shows the groundwater map."
+    assert s("Rivers are renewable. Check figure no 2.7 to see one. Timber (Fig. 1.8).", ["32"]) == (
+        "Rivers are renewable. Timber (Fig. 1.8)."
+    )
+    assert s("Coal is non-renewable (see Fig. 2.7). Save it.", ["32"]) == "Coal is non-renewable. Save it."
+    assert s("Look at Figs. 1.7 and 2.9.", ["32"]) == "Look at Fig. 1.7."
+    assert s("See Fig. 1.7 for river water.", ["32"]) == "See Fig. 1.7 for river water."
+
+
+def test_asked_missing_figure_reply_is_kept(monkeypatch):
+    from app.services.chat_service import images
+    from app.services.chat_service.postprocess import strip_embedded_figure_lines
+
+    monkeypatch.setattr(images, "_db_figures_for_numbers", lambda _ids, nums: [])
+    monkeypatch.setattr(images, "_chapter_figure_prefixes", lambda _ids: {"1"})
+    reply = "Fig. 2.7 is not in this chapter. Would you like to see Fig. 1.12 instead?"
+    assert images.scrub_unknown_figure_cites(reply, ["32"], question="check figure no 2.7").startswith(
+        "Fig. 2.7 is not in this chapter."
+    )
+    # A prose line starting with "Fig. N" is not a pasted caption.
+    assert strip_embedded_figure_lines(reply) == reply
+    assert strip_embedded_figure_lines("Fig. 1.7—River water\nRivers flow.") == "Rivers flow."
+
+
+def test_refusal_scrub_keeps_figure_word():
+    from app.services.chapter_scope import scrub_wrong_premise_echo
+
+    out = scrub_wrong_premise_echo(
+        "Figure 2.7 is not in this chapter, so I cannot show it to you.", "check figure no 2.7"
+    )
+    assert out.startswith("Figure 2.7 is not in this chapter")

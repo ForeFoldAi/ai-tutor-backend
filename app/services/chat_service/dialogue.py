@@ -30,20 +30,76 @@ _EXPAND_REQUEST_RE = re.compile(
 )
 
 
+# Lead-in of a tutor offer the student can answer with "yes":
+# "Would you like a real-life example…?", "Would you like me to explain…?",
+# "Do you want a quick quiz?", "Shall I give you an example?", "Want me to show…?"
 _TUTOR_CONTINUE_OFFER_RE = re.compile(
-    r"would you like to\s+(?:explore|learn|look|see|try|continue|explain|"
-    r"dive|understand|know|hear|discuss|go)|"
-    r"want (?:me )?to\s+(?:explain|explore|show|teach|continue)|"
-    r"shall (?:we|i)\s+(?:explore|look|continue|explain)",
+    r"\b(?:"
+    r"(?:would|do|did)\s+you\s+(?:like|want|wish)(?:\s+(?:me|us)\s+to|\s+to)?|"
+    r"(?:shall|should|can|may)\s+(?:i|we)|"
+    r"want\s+(?:me\s+)?to|"
+    r"how\s+about|"
+    r"are\s+you\s+ready\s+(?:for|to)|"
+    r"ready\s+(?:for|to)"
+    r")\s+",
     re.I,
 )
 
 
-_MULTI_CHOICE_MENU_RE = re.compile(
-    r"(?:real[- ]?life\s+example|quick\s+quiz|explore\s+other\s+topics|"
-    r"example,\s*(?:a\s+)?(?:quick\s+)?quiz|,\s*or\s+(?:to\s+learn|explore))",
+# A question that lists several choices ("a real-life example, a quick quiz, or …").
+_MULTI_CHOICE_MENU_RE = re.compile(r"(?:,\s*(?:or\s+)?\S|\s+or\s+\S)", re.I)
+
+# Menu items that are not something to teach.
+_NON_TEACHING_OPTION_RE = re.compile(
+    r"\b(?:other\s+topics?|wrap\s+up|stop|take\s+a\s+break|something\s+else)\b", re.I
+)
+
+_THANKS_ONLY_RE = re.compile(
+    r"^(?:(?:ok(?:ay)?|good|great|cool|nice|awesome)\s*,?\s*)?"
+    r"(?:thanks|thank\s+you|thx|appreciate\s+(?:it|that))\b",
     re.I,
 )
+
+_NEGATION_RE = re.compile(r"\b(?:no|not|don'?t|nah|nope|later|stop)\b", re.I)
+
+
+def _offer_question(text: str) -> str:
+    """Last question in the tutor's message that offers something ("" when none)."""
+    if not text or "?" not in text:
+        return ""
+    # Split on ? / ! / line breaks only: a "." inside "vs. non-renewable" or "Fig. 1.7"
+    # would cut the offer in half.
+    pieces = re.split(r"(?<=[?!])\s+|\n+", text.strip())
+    for s in reversed(pieces):
+        s = (s or "").strip()
+        if not s.endswith("?"):
+            continue
+        leads = list(_TUTOR_CONTINUE_OFFER_RE.finditer(s))
+        if leads:
+            # Start the question at the sentence holding the (last) lead-in.
+            start = s.rfind(". ", 0, leads[-1].start())
+            return s[start + 2:].strip() if start >= 0 else s
+    return ""
+
+
+def _offer_body(question: str) -> str:
+    """What is on offer: the text after the lead-in, without the question mark."""
+    m = _TUTOR_CONTINUE_OFFER_RE.search(question or "")
+    if not m:
+        return ""
+    return question[m.end():].strip().rstrip("?").strip(" ,—-")
+
+
+def offer_options(question: str) -> list[str]:
+    """Split an offer into its choices; a single offer returns one item."""
+    body = _offer_body(question)
+    if not body:
+        return []
+    if not (re.search(r"\s+or\s+", body, re.I) and _MULTI_CHOICE_MENU_RE.search(body)):
+        return [body]
+    parts = re.split(r"\s*(?:,\s*(?:or\s+)?|\s+—\s+(?:or\s+)?|\s+or\s+)", body)
+    opts = [p.strip(" ,.—-") for p in parts if p and p.strip(" ,.—-")]
+    return opts or [body]
 
 
 _PERSONAL_EXAMPLE_RE = re.compile(
@@ -113,57 +169,96 @@ def _is_personal_dialogue_response(
 def _last_assistant_offered_to_continue(
     conversation_history: list[dict] | None,
 ) -> bool:
-    """True when the tutor asked a single yes/no-style 'shall we explore…?' offer."""
-    last = _last_assistant_text(conversation_history)
-    if not last or "?" not in last:
+    """True when the tutor's last message ends with an offer ("Would you like a…?")."""
+    return bool(_offer_question(_last_assistant_text(conversation_history)))
+
+
+def _is_plain_yes(query: str) -> bool:
+    """'yes' / 'ok sure' / 'yes please' — but not 'thanks' and not 'no, not now'."""
+    q = (query or "").strip()
+    if not q or not _AFFIRMATION_RE.match(q):
         return False
-    if _MULTI_CHOICE_MENU_RE.search(last):
+    if _THANKS_ONLY_RE.match(q) or _NEGATION_RE.search(q):
         return False
-    return bool(_TUTOR_CONTINUE_OFFER_RE.search(last))
+    return len(q.split()) <= 7
+
+
+def accepted_offer(query: str, conversation_history: list[dict] | None) -> str | None:
+    """What the student's "yes" accepts: the single offer, or the first teaching choice of a menu.
+
+    None when the turn is not a yes to an offer.
+    """
+    if not conversation_history or not _is_plain_yes(query):
+        return None
+    question = _offer_question(_last_assistant_text(conversation_history))
+    if not question:
+        return None
+    opts = offer_options(question)
+    teach = [o for o in opts if not _NON_TEACHING_OPTION_RE.search(o)]
+    return (teach or opts or [question])[0]
 
 
 def _is_accepting_tutor_continue_offer(
     query: str, conversation_history: list[dict] | None
 ) -> bool:
-    """Student accepted the tutor's offer to keep explaining (e.g. 'Yes please explain')."""
+    """Student accepted the tutor's offer to keep explaining (e.g. 'Yes', 'Yes please explain')."""
     q = (query or "").strip()
     if not q or not conversation_history:
         return False
-    if _EXPAND_REQUEST_RE.search(q):
+    if _EXPAND_REQUEST_RE.search(q) and not _NEGATION_RE.search(q):
         return bool(_last_assistant_text(conversation_history))
-    if not _last_assistant_offered_to_continue(conversation_history):
-        return False
-    if not _AFFIRMATION_RE.match(q):
-        return False
-    return len(q.split()) <= 7
+    return accepted_offer(q, conversation_history) is not None
+
+
+def _last_user_text(conversation_history: list[dict] | None) -> str:
+    for turn in reversed(conversation_history or []):
+        if (turn.get("role") or "").lower() == "user":
+            return (turn.get("content") or "").strip()
+    return ""
+
+
+def offer_followup_query(query: str, conversation_history: list[dict] | None) -> str:
+    """A searchable query for a "yes" turn: the accepted offer plus the topic being taught.
+
+    Returns ``query`` unchanged when the turn is not a yes to an offer.
+    """
+    offer = accepted_offer(query, conversation_history)
+    if not offer:
+        return query
+    prior = _last_user_text(conversation_history)
+    return f"{offer} — {prior}".strip(" —") if prior else offer
 
 
 def _continue_offer_prompt_override(
     query: str, conversation_history: list[dict] | None
 ) -> dict[str, str] | None:
-    """Prompt bits when the student said yes to a specific tutor offer (not a choice menu)."""
+    """Prompt bits when the student said yes to the tutor's offer."""
     if not _is_accepting_tutor_continue_offer(query, conversation_history):
         return None
     last = _last_assistant_text(conversation_history)
-    offer = ""
-    if last and "?" in last:
-        # Prefer the last question the tutor asked — that is what "yes" accepts.
+    question = _offer_question(last)
+    if not question and last and "?" in last:
         parts = re.split(r"(?<=[?])\s*", last)
-        for part in reversed(parts):
-            s = (part or "").strip()
-            if s.endswith("?") and _TUTOR_CONTINUE_OFFER_RE.search(s):
-                offer = s
-                break
-        if not offer:
-            offer = parts[-1].strip() if parts else ""
-    offer_line = f' Their yes accepts: "{offer}"' if offer else ""
+        question = next((p.strip() for p in reversed(parts) if p.strip().endswith("?")), "")
+    chosen = accepted_offer(query, conversation_history) or ""
+    opts = offer_options(question) if question else []
+    offer_line = f' Your question was: "{question}".' if question else ""
+    if len(opts) > 1 and chosen:
+        offer_line += (
+            f' That listed several choices; their plain "yes" picks the first one: "{chosen}". '
+            "Say in a few words that you'll start with it."
+        )
+    elif chosen:
+        offer_line += f' They accepted: "{chosen}".'
     return {
         "instruction": (
-            "The student accepted YOUR specific yes/no offer from the previous message."
+            "The student said YES to the offer at the end of your previous message."
             f"{offer_line} "
-            "Teach that exact next step now using the chapter context. "
+            "Deliver exactly that now using the chapter context (an example → give the example; "
+            "a quiz → ask the first quiz question; a next topic → teach it). "
+            "Do NOT say 'You're welcome'. Do NOT repeat your previous explanation. "
             "Do NOT open a choice menu (real-life example / quick quiz / other topics / wrap up). "
-            "Do NOT ask again whether they want that topic."
+            "Do NOT ask again whether they want it."
         ),
         "length_policy": (
             "RESPONSE LENGTH: about 80-140 words. Plain prose — no multi-choice menu."

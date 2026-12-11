@@ -432,11 +432,26 @@ async def _play_session_greeting(ws: WebSocket, session: _Session) -> None:
     """Welcome message with TTS when the student opens AI Voice from Start Learning."""
     from app.services.chat_service import build_session_greeting
 
+    from app.modules.student_learning.topic_progress import resume_snapshot
+
+    resume = None
+    if session.student_key and session.chapter_ids and len(session.chapter_ids) == 1:
+        resume = await asyncio.to_thread(
+            lambda: resume_snapshot(
+                student_user_id=session.student_key,
+                chapter_ids=session.chapter_ids,
+                subject_name=session.subject_name,
+                chapter=session.chapter,
+                board=session.board,
+                class_level=session.class_level,
+            )
+        )
     text = build_session_greeting(
         student_name=session.student_name,
         subject_name=session.subject_name,
         chapter=session.chapter,
         chapter_names=session.chapter_names,
+        resume=resume,
     )
     stop = asyncio.Event()
     timing = VoicePipelineTiming(turn_id="greeting")

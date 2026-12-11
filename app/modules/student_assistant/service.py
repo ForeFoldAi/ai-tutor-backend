@@ -903,6 +903,7 @@ def _build_messages(
     image_understanding_block: str = "",
     math_prompt_block: str = "",
     web_block: str = "",
+    web_toggle_hint: str = "",
 ) -> list[dict[str, str]]:
     mode = normalize_agent_mode(agent_mode)
     template = _MODE_PROMPTS[mode]
@@ -934,6 +935,8 @@ def _build_messages(
     system = system + "\n\n" + _date_block(mode, has_web=bool(web_block.strip()))
     if web_block.strip():
         system = system + f"\n\n{web_block.strip()}"
+    if web_toggle_hint.strip():
+        system = system + f"\n\n{web_toggle_hint.strip()}"
     if conversation_memory.strip():
         system = system + f"\n\n{conversation_memory}"
     if image_understanding_block.strip():
@@ -1042,6 +1045,8 @@ def _prepare_turn(
     image_block: str,
     math_block: str,
     voice_mode: bool = False,
+    force_web: bool = False,
+    show_web_toggle_hint: bool = False,
 ) -> tuple[list[dict[str, str]], str, list[dict], list[dict]]:
     """Blocking turn setup (DB, embeddings, vector search, SymPy) — run in a worker thread.
 
@@ -1090,8 +1095,9 @@ def _prepare_turn(
     # Factual "who/what/when" questions also get encyclopedia notes (free, no key): the model's
     # memory got "Who was Gandhi's guru?" wrong, and the textbook never says "guru".
     # Explicit "show me a picture of…" also fetches safe web images for the UI.
+    # The student's "Web search" toggle forces a lookup in any mode.
     web_block, sources, web_images = "", [], []
-    if mode == "free" and not image_block:
+    if force_web or (mode == "free" and not image_block):
         from app.services import reference_lookup, web_search
 
         factual = reference_lookup.needs_reference(query)
@@ -1103,6 +1109,7 @@ def _prepare_turn(
                 today=_today(),
                 factual=factual,
                 want_images=image_ask,
+                force=force_web,
             )
             ref_f = pool.submit(reference_lookup.lookup, query) if factual else None
             found = web_f.result()
@@ -1115,6 +1122,8 @@ def _prepare_turn(
             sources = web_search.sources_payload(found)
             if image_ask:
                 web_images = web_search.images_payload(found)
+        if image_ask and not web_images and not voice_mode and web_search.enabled():
+            blocks.append(web_search.IMAGES_UNAVAILABLE_BLOCK)
         if notes and not found:
             sources = [
                 {"n": i, "title": t, "url": "https://en.wikipedia.org/wiki/" + t.replace(" ", "_"), "site": "wikipedia.org"}
@@ -1123,6 +1132,11 @@ def _prepare_turn(
         web_block = "\n\n".join(blocks)
         if web_block and voice_mode:
             web_block += "\nThis answer is spoken: don't read out citation numbers or links — name the source once if useful."
+    web_toggle_hint = ""
+    if show_web_toggle_hint and not force_web and not voice_mode and not image_block and not sources and not web_images:
+        from app.services.web_search import WEB_SEARCH_TOGGLE_HINT
+
+        web_toggle_hint = WEB_SEARCH_TOGGLE_HINT
     messages = _build_messages(
         context=context,
         student_name=user.full_name,
@@ -1135,6 +1149,7 @@ def _prepare_turn(
         image_understanding_block=image_block,
         math_prompt_block=math_block,
         web_block=web_block,
+        web_toggle_hint=web_toggle_hint,
     )
     return messages, _fallback_text(mode, textbook), sources, web_images
 
@@ -1149,6 +1164,8 @@ async def _start_turn(
     image_ids: list[str] | None,
     on_image_status=None,
     voice_mode: bool = False,
+    web_search: bool = False,
+    web_search_available: bool = False,
 ) -> _Turn:
     overview = await asyncio.to_thread(learning_service.get_overview, db, user)
     image_block = ""
@@ -1183,6 +1200,8 @@ async def _start_turn(
         image_block=image_block,
         math_block=math_block,
         voice_mode=voice_mode,
+        force_web=web_search,
+        show_web_toggle_hint=web_search_available,
     )
     plan = plan_list_turn(query, conversation_history, voice_mode=voice_mode)
     if plan.prompt_block:
@@ -1207,6 +1226,8 @@ async def chat(
     agent_mode: str = "free",
     image_ids: list[str] | None = None,
     voice_mode: bool = False,
+    web_search: bool = False,
+    web_search_available: bool = False,
 ) -> tuple[str, list[str]]:
     mode = normalize_agent_mode(agent_mode)
     try:
@@ -1227,6 +1248,8 @@ async def chat(
         mode=mode,
         image_ids=image_ids,
         voice_mode=voice_mode,
+        web_search=web_search,
+        web_search_available=web_search_available,
     )
     messages = turn.messages
     answer = (
@@ -1268,6 +1291,8 @@ async def chat_stream(
     agent_mode: str = "free",
     image_ids: list[str] | None = None,
     voice_mode: bool = False,
+    web_search: bool = False,
+    web_search_available: bool = False,
 ) -> AsyncIterator[str]:
     mode = normalize_agent_mode(agent_mode)
     try:
@@ -1298,6 +1323,8 @@ async def chat_stream(
             image_ids=image_ids,
             on_image_status=_queue_status,
             voice_mode=voice_mode,
+            web_search=web_search,
+            web_search_available=web_search_available,
         )
     )
     while not turn_task.done():

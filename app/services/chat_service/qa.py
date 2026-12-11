@@ -203,6 +203,36 @@ from app.services.chat_service.llm import _ensure_mistral_config
 
 # Patch-compat: tests patch app.services.chat_service._stream_mistral_async / _fetch_related_images
 # / _call_mistral_async — look up on the package at call time (not a local import binding).
+def _top_doc_pages(docs: list | None, n: int = 3) -> list[int]:
+    """Pages of the top retrieved passages (for crediting the topic they belong to)."""
+    from app.services.chapter_outline import _page
+
+    out: list[int] = []
+    for d in (docs or [])[:n]:
+        try:
+            p = int(_page(d))
+        except Exception:
+            continue
+        if p >= 0:
+            out.append(p)
+    return out
+
+
+def _turn_pages(scope: Any, docs: list | None) -> list[int]:
+    """Where in the book this turn's answer comes from.
+
+    A matched heading's page wins: with a heading match the passages come back in page
+    order (the whole section), so the first few are not the most relevant ones.
+    """
+    matched = getattr(scope, "matched", None)
+    if matched is not None:
+        try:
+            return [max(0, int(getattr(matched, "page", 0) or 0))]
+        except (TypeError, ValueError):
+            return []
+    return _top_doc_pages(docs)
+
+
 def _cs():
     from app.services import chat_service as m
     return m
@@ -481,7 +511,14 @@ def _chapter_toc_for_overview(
     if block and excerpts:
         block = f"{block}\n\n{excerpts}"
     if part_out is not None:
-        part_out.update(overview=bool(overview and block), excerpts=bool(excerpts), part=part, parts=parts)
+        part_out.update(
+            overview=bool(overview and block),
+            excerpts=bool(excerpts),
+            part=part,
+            parts=parts,
+            # Topics this walkthrough (part) teaches — credited to the student's progress.
+            topic_keys=[t.get("key") for t in topics[lo:hi] if t.get("key")] if overview else [],
+        )
     return block, docs
 
 
@@ -754,7 +791,13 @@ async def chapter_aware_qa(
     )
     _apply_agent_mode(conv, agent_mode)
     retrieval_query = conv.retrieval_query or query
-    if not skip_retrieval:
+    # "yes" to "Would you like a real-life example of …?" searches for that offer, not "yes".
+    from app.services.chat_service.dialogue import offer_followup_query
+
+    offer_query = offer_followup_query(query, recent_hist)
+    if offer_query != query:
+        retrieval_query = offer_query
+    elif not skip_retrieval:
         retrieval_query = await _llm_retrieval_query(query, recent_hist, chapter, retrieval_query)
 
     image_block = ""
@@ -954,7 +997,8 @@ async def chapter_aware_qa(
         _in_background(
             record_turn_topic_progress,
             student_user_id=int(student_key),
-            query=effective_query,
+            query=offer_query if effective_query == query else effective_query,
+            doc_pages=_turn_pages(scope, docs),
             chapter_ids=chapter_ids,
             subject_name=subject_name,
             chapter=chapter,
@@ -979,6 +1023,20 @@ async def chapter_aware_qa(
     context = "" if skip_retrieval else _join_context_within_budget(
         docs, char_budget=_overview_doc_budget(overview_info, CONTEXT_CHAR_BUDGET)
     )
+    if overview_info.get("topic_keys") and student_key and str(student_key).isdigit():
+        from app.modules.student_learning.topic_progress import record_turn_topic_progress as _rtp
+
+        _in_background(
+            _rtp,
+            student_user_id=int(student_key),
+            query="",
+            chapter_ids=chapter_ids,
+            subject_name=subject_name,
+            chapter=chapter,
+            board=board,
+            class_level=class_level,
+            extra_keys=list(overview_info["topic_keys"]),
+        )
     if toc_block:
         context = f"{toc_block}\n\n{context}".strip() if context else toc_block
     img_top_n = _image_top_n_for_scope(scope, docs=docs)
@@ -1132,6 +1190,12 @@ async def chapter_aware_qa(
     from app.services.arithmetic_check import trim_incomplete_tail
 
     answer = trim_incomplete_tail(fix_arithmetic_claims(answer))
+    if chapter_ids:
+        from app.services.chat_service.images import scrub_unknown_figure_cites
+
+        answer = await asyncio.to_thread(
+            lambda: scrub_unknown_figure_cites(answer, chapter_ids, question=query)
+        )
 
     async def _related_images() -> list[dict]:
         if not (chapter_ids and img_allowed):
@@ -1448,7 +1512,13 @@ async def chapter_aware_qa_stream(
     )
     _apply_agent_mode(conv, agent_mode)
     retrieval_query = conv.retrieval_query or query
-    if not skip_retrieval:
+    # "yes" to "Would you like a real-life example of …?" searches for that offer, not "yes".
+    from app.services.chat_service.dialogue import offer_followup_query
+
+    offer_query = offer_followup_query(query, recent_hist)
+    if offer_query != query:
+        retrieval_query = offer_query
+    elif not skip_retrieval:
         retrieval_query = await _llm_retrieval_query(query, recent_hist, chapter, retrieval_query)
     from app.services.chat_service.turn_rules import wants_new_content
 
@@ -1729,7 +1799,8 @@ async def chapter_aware_qa_stream(
         _in_background(
             record_turn_topic_progress,
             student_user_id=int(student_key),
-            query=effective_query,
+            query=offer_query if effective_query == query else effective_query,
+            doc_pages=_turn_pages(scope, docs),
             chapter_ids=chapter_ids,
             subject_name=subject_name,
             chapter=chapter,
@@ -1737,6 +1808,21 @@ async def chapter_aware_qa_stream(
             class_level=class_level,
             scope_title=scope_title,
         )
+        if voice_metadata_out is not None:
+            from app.modules.student_learning.topic_progress import turn_topic_tag
+
+            voice_metadata_out["topic_tag"] = await asyncio.to_thread(
+                lambda: turn_topic_tag(
+                    query=offer_query if effective_query == query else effective_query,
+                    doc_pages=_turn_pages(scope, docs),
+                    chapter_ids=chapter_ids,
+                    subject_name=subject_name,
+                    chapter=chapter,
+                    board=board,
+                    class_level=class_level,
+                    scope_title=scope_title,
+                )
+            )
 
     # Thread: may fetch the chapter and (once per chapter, cached) build its outline.
     overview_info: dict = {}
@@ -1757,6 +1843,34 @@ async def chapter_aware_qa_stream(
     context = _join_context_within_budget(
         docs, char_budget=_overview_doc_budget(overview_info, context_budget)
     )
+    if overview_info.get("topic_keys") and student_key and str(student_key).isdigit():
+        from app.modules.student_learning.topic_progress import record_turn_topic_progress as _rtp
+
+        _in_background(
+            _rtp,
+            student_user_id=int(student_key),
+            query="",
+            chapter_ids=chapter_ids,
+            subject_name=subject_name,
+            chapter=chapter,
+            board=board,
+            class_level=class_level,
+            extra_keys=list(overview_info["topic_keys"]),
+        )
+        if voice_metadata_out is not None:
+            from app.modules.student_learning.topic_progress import turn_topic_tag
+
+            voice_metadata_out["topic_tag"] = await asyncio.to_thread(
+                lambda: turn_topic_tag(
+                    query="",
+                    chapter_ids=chapter_ids,
+                    subject_name=subject_name,
+                    chapter=chapter,
+                    board=board,
+                    class_level=class_level,
+                    extra_keys=list(overview_info["topic_keys"]),
+                )
+            )
     overview_parts: tuple[int, int] | None = None
     if overview_info.get("overview") and int(overview_info.get("parts") or 1) > 1:
         overview_parts = (int(overview_info["part"]), int(overview_info["parts"]))
@@ -2330,6 +2444,12 @@ async def chapter_aware_qa_stream(
         from app.services.arithmetic_check import trim_incomplete_tail
 
         checked = trim_incomplete_tail(fix_arithmetic_claims(answer_text))
+        if chapter_ids:
+            from app.services.chat_service.images import scrub_unknown_figure_cites
+
+            checked = await asyncio.to_thread(
+                lambda: scrub_unknown_figure_cites(checked, chapter_ids, question=query)
+            )
         if checked != answer_text:
             answer_text = checked
             if emit_clean_answer:

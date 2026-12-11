@@ -56,6 +56,8 @@ async def assistant_chat(
             agent_mode=payload.agent_mode,
             image_ids=payload.image_ids,
             voice_mode=payload.voice_mode,
+            web_search=payload.web_search,
+            web_search_available=payload.web_search_available,
         )
     except ImageUnderstandingError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message) from None
@@ -80,6 +82,8 @@ async def assistant_chat_stream(
                 agent_mode=payload.agent_mode,
                 image_ids=payload.image_ids,
                 voice_mode=payload.voice_mode,
+                web_search=payload.web_search,
+                web_search_available=payload.web_search_available,
             ):
                 if isinstance(token, str) and token.startswith("\0SOURCES:"):
                     try:

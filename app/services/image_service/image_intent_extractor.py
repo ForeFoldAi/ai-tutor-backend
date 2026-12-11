@@ -130,7 +130,12 @@ _CONTENT_KIND_RULES: list[tuple[str, list[str]]] = [
 
 _TABLE_REF_QUERY_RE = re.compile(r"(?i)\b(?:table|tbl\.?)\s*(\d+(?:\.\d+)*)")
 _FORMULA_REF_QUERY_RE = re.compile(r"(?i)\b(?:formula|equation|eq\.?)\s*(\d+(?:\.\d+)*)")
-_FIG_REF_QUERY_RE = re.compile(r"(?i)\b(?:fig(?:ure)?\.?)\s*(\d+(?:\.\d+)*)")
+# "Fig. 2.7", "figure no 2.7", "Figure No. 2.7", "Figure-2.7", "fig#2.7", "Figs. 2.7 and 2.8".
+_FIG_REF_QUERY_RE = re.compile(
+    r"(?i)\bfig(?:ure)?s?\.?\s*(?:no\.?|number|#)?\s*[-–:]?\s*"
+    r"(\d+(?:\.\d+)*(?:\s*(?:,|&|and|to|–)\s*\d+(?:\.\d+)*)*)"
+)
+_FIG_NUM_RE = re.compile(r"\d+(?:\.\d+)*")
 _ACTIVITY_REF_QUERY_RE = re.compile(r"(?i)\bactivity\s*[\.\s:#-]*\s*(\d+(?:\.\d+)*)")
 
 # Patterns to extract divergent examples from RAG text
@@ -563,7 +568,7 @@ def _extract_referenced_asset(question: str) -> tuple[str | None, str | None]:
         return m.group(1), "figure"
     m = _FIG_REF_QUERY_RE.search(question)
     if m:
-        return m.group(1), "figure"
+        return _FIG_NUM_RE.match(m.group(1)).group(0), "figure"
     return None, None
 
 
@@ -609,7 +614,10 @@ def normalize_spoken_activity_refs(text: str) -> str:
 
 def figure_numbers_cited_in_text(text: str) -> list[str]:
     """Ordered unique Fig./Figure N citations from question or answer prose."""
-    return list(dict.fromkeys(_FIG_REF_QUERY_RE.findall(normalize_spoken_figure_refs(text))))
+    nums: list[str] = []
+    for group in _FIG_REF_QUERY_RE.findall(normalize_spoken_figure_refs(text)):
+        nums.extend(_FIG_NUM_RE.findall(group))
+    return list(dict.fromkeys(nums))
 
 
 def activity_numbers_cited_in_text(text: str) -> list[str]:
