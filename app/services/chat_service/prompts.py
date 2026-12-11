@@ -377,8 +377,13 @@ def build_session_greeting(
     subject_name: str = "",
     chapter: str = "",
     chapter_names: list[str] | None = None,
+    resume: dict | None = None,
 ) -> str:
-    """Personalized welcome when a student taps Start Learning."""
+    """Personalized welcome when a student taps Start Learning.
+
+    ``resume``: the chapter topic snapshot (current / next / counts) — the welcome then says
+    how far the student got, where they stopped, and offers to continue.
+    """
     first = _student_first_name(student_name)
     subject = (subject_name or "").strip() or "your subject"
     names = [n.strip() for n in (chapter_names or []) if n and str(n).strip()]
@@ -392,10 +397,47 @@ def build_session_greeting(
         from_topic = f"{names[0]}, {names[1]}, and more"
     else:
         from_topic = subject
+    if resume and int(resume.get("topics_total") or 0) > 0 and len(names) <= 1:
+        line = _resume_greeting(first, from_topic, resume)
+        if line:
+            return line
     return (
         f"Hi {first}, welcome back. "
         f"What would you like to learn today from {from_topic}?"
     )
+
+
+def _spoken_place(p: dict | None) -> str:
+    """A topic or part, said aloud: the part's own name reads better than 'Topic › Part'."""
+    if not p:
+        return ""
+    return str(p.get("subtopic") or p.get("topic") or "").strip()
+
+
+def _resume_greeting(first: str, chapter_label: str, resume: dict) -> str:
+    total = int(resume.get("topics_total") or 0)
+    done = int(resume.get("topics_covered") or 0)
+    cur = _spoken_place(resume.get("current"))
+    nxt = _spoken_place(resume.get("next"))
+    if (resume.get("status") or "") == "completed":
+        return (
+            f"Hi {first}, welcome back. You've finished {chapter_label}. "
+            "Which topic would you like to revise?"
+        )
+    if cur:
+        msg = (
+            f"Hi {first}, welcome back. You've finished {done} of {total} topics in {chapter_label}. "
+            f"Last time you studied {cur}."
+        )
+        if nxt:
+            return msg + f" Shall we continue with {nxt}?"
+        return msg + " Which topic would you like to revise?"
+    if nxt:
+        return (
+            f"Hi {first}, welcome. {chapter_label} has {total} topics. "
+            f"Shall we start with {nxt}?"
+        )
+    return ""
 
 
 _SYSTEM_PROMPT_TEMPLATE = """\

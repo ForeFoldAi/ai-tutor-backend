@@ -86,7 +86,11 @@ def match_text(answer: str, query: str = "") -> str:
 
 
 def extract_answer_numbers(answer: str) -> list[float]:
-    """Numbers from Solution/Final Answer first, else whole answer."""
+    """Quantities from Solution/Final Answer first, else whole answer.
+
+    Labels are not quantities: "Class 8", "Chapter 3", "Fig. 2.7", "page 34", "step 1",
+    list markers and years are skipped.
+    """
     text = answer or ""
     chunks: list[str] = []
     for m in _SECTION_RE.finditer(text):
@@ -94,16 +98,294 @@ def extract_answer_numbers(answer: str) -> list[float]:
     blob = "\n".join(chunks) if chunks else text
     out: list[float] = []
     seen: set[float] = set()
-    for m in _NUM_RE.finditer(blob):
+    for q in extract_quantities(blob):
+        if q.value in seen:
+            continue
+        seen.add(q.value)
+        out.append(q.value)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Quantities with units — slider seeding
+# ---------------------------------------------------------------------------
+
+_LABEL_BEFORE_NUM_RE = re.compile(
+    r"(?:\b(?:class|chapter|ch|fig(?:ure)?s?|page|pg|pp?|step|activity|section|unit|exercise|"
+    r"ex|question|q|example|table|no|number|part|lesson|grade|std|standard|level|option|"
+    r"point|rank|version|appendix)\.?\s*[-:#]?\s*|#\s*)$",
+    re.I,
+)
+_LIST_MARKER_RE = re.compile(r"(?:^|\n)\s*$")
+_QTY_RE = re.compile(
+    r"(?<![A-Za-z_\d.])(?P<cur>₹\s*)?(?P<num>-?\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?P<unit>\s*(?:"
+    r"N\s*/\s*(?:cm|m)\s*[²2]|Pa\b|pascals?\b|"
+    r"(?:cm|mm|km|m)\s*[²³23](?![\d])|sq\.?\s*(?:cm|m)\b|cubic\s+(?:cm|m)\b|"
+    r"m\s*/\s*s(?:\s*[²2])?|km\s*/\s*h|"
+    r"newtons?\b|N\b|kg\b|grams?\b|g\b|"
+    r"km\b|cm\b|mm\b|m\b|metres?\b|meters?\b|"
+    r"°\s*C\b|degrees?\s+celsius|°|degrees?\b|"
+    r"volts?\b|V\b|ohms?\b|Ω|amperes?\b|amps?\b|A\b|"
+    r"seconds?\b|secs?\b|s\b|minutes?\b|min\b|hours?\b|h\b|Hz\b|"
+    r"%|percent\b|rupees?\b|rs\.?"
+    r"))?",
+    re.I,
+)
+
+# unit text → (kind, factor to the kind's base unit)
+_UNIT_TABLE: list[tuple[re.Pattern[str], str, float]] = [
+    (re.compile(r"^N\s*/\s*cm\s*[²2]$", re.I), "pressure_ncm2", 1.0),
+    (re.compile(r"^(?:N\s*/\s*m\s*[²2]|Pa|pascals?)$", re.I), "pressure_pa", 1.0),
+    (re.compile(r"^(?:cm\s*[²2]|sq\.?\s*cm)$", re.I), "area", 1.0),
+    (re.compile(r"^(?:m\s*[²2]|sq\.?\s*m)$", re.I), "area", 10000.0),
+    (re.compile(r"^mm\s*[²2]$", re.I), "area", 0.01),
+    (re.compile(r"^(?:cm\s*[³3]|cubic\s+cm)$", re.I), "volume", 1.0),
+    (re.compile(r"^(?:m\s*[³3]|cubic\s+m)$", re.I), "volume", 1e6),
+    (re.compile(r"^m\s*/\s*s\s*[²2]$", re.I), "acceleration", 1.0),
+    (re.compile(r"^m\s*/\s*s$", re.I), "speed", 1.0),
+    (re.compile(r"^km\s*/\s*h$", re.I), "speed", 1 / 3.6),
+    (re.compile(r"^(?:N|newtons?)$", re.I), "force", 1.0),
+    (re.compile(r"^kg$", re.I), "mass", 1.0),
+    (re.compile(r"^(?:g|grams?)$", re.I), "mass", 0.001),
+    (re.compile(r"^cm$", re.I), "length", 1.0),
+    (re.compile(r"^mm$", re.I), "length", 0.1),
+    (re.compile(r"^(?:m|metres?|meters?)$", re.I), "length", 100.0),
+    (re.compile(r"^km$", re.I), "length", 100000.0),
+    (re.compile(r"^(?:°\s*C|degrees?\s+celsius)$", re.I), "temperature", 1.0),
+    (re.compile(r"^(?:°|degrees?)$", re.I), "angle", 1.0),
+    (re.compile(r"^(?:V|volts?)$", re.I), "voltage", 1.0),
+    (re.compile(r"^(?:Ω|ohms?)$", re.I), "resistance", 1.0),
+    (re.compile(r"^(?:A|amperes?|amps?)$", re.I), "current", 1.0),
+    (re.compile(r"^(?:s|secs?|seconds?)$", re.I), "time", 1.0),
+    (re.compile(r"^(?:min|minutes?)$", re.I), "time", 60.0),
+    (re.compile(r"^(?:h|hours?)$", re.I), "time", 3600.0),
+    (re.compile(r"^Hz$", re.I), "frequency", 1.0),
+    (re.compile(r"^(?:%|percent)$", re.I), "percent", 1.0),
+    (re.compile(r"^(?:₹|rupees?|rs\.?)$", re.I), "money", 1.0),
+]
+
+# Slider id/label words → kind (when the slider has no unit field)
+_SLIDER_KIND_WORDS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bpressure\b", re.I), "pressure_ncm2"),
+    (re.compile(r"\barea\b", re.I), "area"),
+    (re.compile(r"\bvolume\b", re.I), "volume"),
+    (re.compile(r"\b(?:force|effort|load|weight)\b", re.I), "force"),
+    (re.compile(r"\bmass\b", re.I), "mass"),
+    (re.compile(r"\btemp(?:erature)?\b", re.I), "temperature"),
+    (re.compile(r"\bangle\b", re.I), "angle"),
+    (re.compile(r"\bvolt(?:age)?\b", re.I), "voltage"),
+    (re.compile(r"\bresistance\b", re.I), "resistance"),
+    (re.compile(r"\bspeed|velocity\b", re.I), "speed"),
+    (re.compile(r"\bprincipal|₹", re.I), "money"),
+    (re.compile(r"\brate\b.*%|%", re.I), "percent"),
+]
+
+_LABEL_STOP = frozenset("the of a an and in on to for with from by cm m mm kg n".split())
+
+
+class Quantity:
+    __slots__ = ("value", "kind", "base", "context", "start")
+
+    def __init__(self, value: float, kind: str | None, base: float, context: str, start: int):
+        self.value = value  # as written in the answer
+        self.kind = kind  # None = unitless
+        self.base = base  # converted to the kind's base unit
+        self.context = context
+        self.start = start
+
+    def __repr__(self) -> str:  # pragma: no cover - debug aid
+        return f"Quantity({self.value}, {self.kind})"
+
+
+def _unit_kind(unit: str) -> tuple[str | None, float]:
+    u = re.sub(r"\s+", " ", (unit or "").strip())
+    if not u:
+        return None, 1.0
+    for pat, kind, factor in _UNIT_TABLE:
+        if pat.match(u):
+            return kind, factor
+    return None, 1.0
+
+
+def extract_quantities(text: str) -> list[Quantity]:
+    """Numbers that are quantities, with their unit kind and nearby words."""
+    out: list[Quantity] = []
+    t = text or ""
+    for m in _QTY_RE.finditer(t):
+        before = t[max(0, m.start() - 14):m.start()]
+        if _LABEL_BEFORE_NUM_RE.search(before):
+            continue
+        raw = m.group("num").replace(",", "")
         try:
-            v = float(m.group(1))
+            value = float(raw)
         except ValueError:
             continue
-        if v in seen:
+        unit = (m.group("unit") or "").strip()
+        if m.group("cur"):
+            unit = "₹"
+        # "1. Rivers…" list markers
+        if not unit and _LIST_MARKER_RE.search(t[:m.start()]) and t[m.end():m.end() + 1] in (".", ")"):
             continue
-        seen.add(v)
-        out.append(v)
+        # Years ("in 1947") are not slider values
+        if not unit and "." not in raw and 1500 <= value <= 2100:
+            continue
+        kind, factor = _unit_kind(unit)
+        ctx = (t[max(0, m.start() - 40):m.start()] + " " + t[m.end():m.end() + 20]).lower()
+        out.append(Quantity(value, kind, value * factor, ctx, m.start()))
     return out
+
+
+def _slider_words(s: dict[str, Any]) -> set[str]:
+    sid = re.sub(r"([a-z])([A-Z])", r"\1 \2", str(s.get("id") or ""))
+    label = re.sub(r"\(.*?\)", " ", str(s.get("label") or ""))
+    words = re.findall(r"[a-z]{2,}", f"{sid} {label}".lower())
+    return {w for w in words if w not in _LABEL_STOP}
+
+
+def _slider_kind(s: dict[str, Any]) -> tuple[str | None, float]:
+    """(kind, factor of the slider's own unit) from its unit field, label "(cm)", or name."""
+    unit = str(s.get("unit") or "").strip()
+    if not unit:
+        m = re.search(r"\(([^)]*)\)\s*$", str(s.get("label") or ""))
+        if m:
+            unit = m.group(1)
+    kind, factor = _unit_kind(unit)
+    if kind:
+        return kind, factor
+    text = f"{s.get('id') or ''} {s.get('label') or ''}"
+    for pat, k in _SLIDER_KIND_WORDS:
+        if pat.search(text):
+            return k, 1.0
+    if re.search(r"\b(?:length|width|height|side|radius|cut|distance|breadth|depth)\b", text, re.I) or (
+        str(s.get("id") or "") in {"s", "r", "h", "l", "w"}
+    ):
+        return "length", 1.0
+    return None, 1.0
+
+
+_GENERIC_SLIDER_WORDS = frozenset({"angle", "value", "amount", "level", "of", "the", "a"})
+
+
+def _context_score(q: Quantity, words: set[str]) -> int:
+    return sum(1 for w in words if re.search(rf"\b{re.escape(w)}", q.context))
+
+
+def ground_sliders(panel: dict[str, Any] | None, answer: str) -> dict[str, Any] | None:
+    """Set slider defaults from the answer's quantities — only where unit or name match.
+
+    A slider keeps its template default when the answer has no quantity of its kind.
+    """
+    if not panel:
+        return panel
+    key = "visualization" if "visualization" in panel else ("experiment" if "experiment" in panel else None)
+    if not key:
+        return panel
+    quantities = extract_quantities(answer)
+    if not quantities:
+        return panel
+    out = dict(panel)
+    block = dict(out.get(key) or {})
+    raw_sliders = [s for s in (block.get("sliders") or [])]
+    unitless_sliders = [
+        s for s in raw_sliders if isinstance(s, dict) and _slider_kind(s)[0] is None
+    ]
+    used: set[int] = set()
+    sliders: list[Any] = []
+    for s in raw_sliders:
+        if not isinstance(s, dict):
+            sliders.append(s)
+            continue
+        s2 = dict(s)
+        sid = str(s2.get("id") or "")
+        if re.fullmatch(r"[A-Za-z]", sid):
+            # A one-letter variable stated in the answer: "$a = 5$", "h = 4 cm".
+            mv = re.search(rf"(?<![\w\\]){re.escape(sid)}\s*=\s*(\d+(?:\.\d+)?)(?!\s*[+\-×*/^]|\d)", answer or "")
+            if mv:
+                value = float(mv.group(1))
+                value = int(value) if value.is_integer() else value
+                try:
+                    smin, smax = float(s2.get("min", 0)), float(s2.get("max", value))
+                except (TypeError, ValueError):
+                    smin, smax = 0.0, float(value)
+                s2["default"] = value
+                s2["min"] = min(smin, value)
+                s2["max"] = max(smax, value)
+                sliders.append(s2)
+                continue
+        kind, factor = _slider_kind(s2)
+        words = _slider_words(s2)
+        pool = [
+            (i, q) for i, q in enumerate(quantities)
+            if i not in used and (q.kind == kind)
+        ]
+        best: tuple[int, Quantity] | None = None
+        if pool:
+            scored = sorted(pool, key=lambda iq: (-_context_score(iq[1], words), iq[1].start))
+            top = scored[0]
+            if kind == "angle":
+                # Angles in prose are often incidental ("the normal is at 90° to the mirror"):
+                # take one only when the slider's own word is beside it ("angle of incidence 40°").
+                own = {w for w in words if w not in _GENERIC_SLIDER_WORDS} or words
+                if _context_score(top[1], own) > 0:
+                    best = top
+            elif kind is not None or _context_score(top[1], words) > 0:
+                best = top
+            elif len(unitless_sliders) == 1 and len(raw_sliders) == 1:
+                best = top  # a lab with one plain knob (e.g. "n" for 36): the first plain number
+        if best is not None:
+            i, q = best
+            value = q.base / factor if kind else q.value
+            value = round(value, 6)
+            try:
+                smin = float(s2.get("min", 0))
+                smax = float(s2.get("max", value))
+            except (TypeError, ValueError):
+                smin, smax = 0.0, value
+            s2["default"] = value
+            s2["min"] = min(smin, value)
+            s2["max"] = max(smax, value)
+            used.add(i)
+        sliders.append(s2)
+    block["sliders"] = sliders
+    if block.get("visualizationType") == "linear-graph" or block.get("curveType") == "quadratic":
+        coeffs = _quadratic_coefficients(answer)
+        if coeffs and not block.get("coefficients"):
+            block["coefficients"] = coeffs
+    out[key] = block
+    return out
+
+
+_QUAD_RE = re.compile(
+    r"(?P<a>[+-]?\s*\d*(?:\.\d+)?)\s*x\s*(?:\^\s*2|²)\s*"
+    r"(?:(?P<b>[+-]\s*\d*(?:\.\d+)?)\s*x(?![\^²\w]))?\s*"
+    r"(?P<c>[+-]\s*\d+(?:\.\d+)?)?",
+    re.I,
+)
+
+
+def _quadratic_coefficients(answer: str) -> list[float] | None:
+    """[a, b, c] from a written polynomial like 'x² − 3x + 2' (never from stray numbers)."""
+    text = (answer or "").replace("−", "-")
+    m = _QUAD_RE.search(text)
+    if not m:
+        return None
+
+    def _coef(g: str | None, default: float) -> float:
+        g = (g or "").replace(" ", "")
+        if g in ("", "+"):
+            return default
+        if g == "-":
+            return -default
+        return float(g)
+
+    try:
+        a = _coef(m.group("a"), 1.0)
+        b = _coef(m.group("b"), 1.0) if m.group("b") is not None else 0.0
+        c = float((m.group("c") or "0").replace(" ", ""))
+    except ValueError:
+        return None
+    return [a, b, c]
 
 
 def _panel_sliders(panel: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -123,117 +405,6 @@ def panel_type(panel: dict[str, Any] | None, kind: SubjectKind) -> str:
         return str(viz.get("visualizationType") or panel.get("visualizationType") or "")
     exp = panel.get("experiment") or panel
     return str(exp.get("experimentType") or panel.get("experimentType") or "")
-
-
-def expand_slider_ranges(
-    panel: dict[str, Any] | None, answer_nums: list[float]
-) -> dict[str, Any] | None:
-    """Ensure slider min/max can hold answer quantities (e.g. area 200 cm²)."""
-    if not panel or not answer_nums:
-        return panel
-    out = dict(panel)
-    key = "visualization" if "visualization" in out else ("experiment" if "experiment" in out else None)
-    if not key:
-        return panel
-    block = dict(out.get(key) or {})
-    range_ids = {
-        "area", "force", "length", "width", "height", "cut",
-        "sheetLength", "sheetWidth", "s", "r", "h",
-    }
-    sliders = []
-    for s in block.get("sliders") or []:
-        if not isinstance(s, dict):
-            sliders.append(s)
-            continue
-        s2 = dict(s)
-        try:
-            default = float(s2.get("default", 0))
-            smin = float(s2.get("min", 0))
-            smax = float(s2.get("max", default or 1))
-        except (TypeError, ValueError):
-            sliders.append(s2)
-            continue
-        sid = str(s2.get("id") or "")
-        for n in answer_nums:
-            if n <= 0:
-                continue
-            if default > 0 and 0.2 * default <= n <= 50 * max(default, 1):
-                smax = max(smax, n)
-            elif sid in range_ids and n <= 2000:
-                smax = max(smax, n)
-        if default > smax:
-            smax = default
-        if default < smin:
-            smin = min(smin, default)
-        s2["min"] = smin
-        s2["max"] = smax
-        sliders.append(s2)
-    block["sliders"] = sliders
-    out[key] = block
-    return out
-
-
-def seed_sliders_from_numbers(
-    panel: dict[str, Any] | None, answer_nums: list[float]
-) -> dict[str, Any] | None:
-    """Set slider defaults from answer numbers when possible."""
-    if not panel or not answer_nums:
-        return panel
-    out = expand_slider_ranges(panel, answer_nums)
-    if not out:
-        return panel
-    key = "visualization" if "visualization" in out else ("experiment" if "experiment" in out else None)
-    if not key:
-        return out
-    block = dict(out.get(key) or {})
-    sliders = []
-    pool = list(answer_nums)
-    for s in block.get("sliders") or []:
-        if not isinstance(s, dict):
-            sliders.append(s)
-            continue
-        s2 = dict(s)
-        try:
-            smin = float(s2.get("min", 0))
-            smax = float(s2.get("max", 100))
-            cur = float(s2.get("default", smin))
-        except (TypeError, ValueError):
-            sliders.append(s2)
-            continue
-        pick = None
-        sid = str(s2.get("id") or "").lower()
-        prefer: dict[str, tuple[float, ...]] = {
-            "force": (40.0,),
-            "area": (200.0, 100.0),
-            "cut": (5.0,),
-            "height": (5.0, 10.0),
-            "h": (5.0,),
-            "length": (20.0, 30.0, 10.0),
-            "width": (10.0, 20.0),
-            "sheetlength": (30.0,),
-            "sheetwidth": (20.0,),
-        }
-        wanted = prefer.get(sid, ())
-        for w in wanted:
-            if w in pool and smin <= w <= smax:
-                pick = w
-                break
-        if pick is None:
-            for n in pool:
-                if smin <= n <= smax and n != cur:
-                    pick = n
-                    break
-        if pick is not None:
-            s2["default"] = pick
-            if pick in pool:
-                pool.remove(pick)
-        sliders.append(s2)
-    block["sliders"] = sliders
-    if block.get("visualizationType") == "linear-graph" or block.get("curveType") == "quadratic":
-        if len(answer_nums) >= 3 and not block.get("coefficients"):
-            block["coefficients"] = [answer_nums[0], answer_nums[1], answer_nums[2]]
-    out[key] = block
-    return out
 
 
 def type_affinity_score(text: str, viz_type: str, kind: SubjectKind) -> int:
@@ -327,37 +498,6 @@ def panel_numbers_agree(panel: dict[str, Any] | None, answer_nums: list[float]) 
     return hits >= need
 
 
-def _force_seed_defaults(
-    panel: dict[str, Any] | None, nums: list[float]
-) -> dict[str, Any] | None:
-    if not panel or not nums:
-        return panel
-    out = dict(panel)
-    key = "visualization" if "visualization" in out else ("experiment" if "experiment" in out else None)
-    if not key:
-        return out
-    block = dict(out.get(key) or {})
-    sliders = []
-    pool = [n for n in nums if n > 0]
-    for s in block.get("sliders") or []:
-        if not isinstance(s, dict):
-            sliders.append(s)
-            continue
-        s2 = dict(s)
-        if pool:
-            n = pool.pop(0)
-            s2["default"] = n
-            try:
-                s2["max"] = max(float(s2.get("max", n)), n)
-                s2["min"] = min(float(s2.get("min", 0)), n)
-            except (TypeError, ValueError):
-                pass
-        sliders.append(s2)
-    block["sliders"] = sliders
-    out[key] = block
-    return out
-
-
 def should_emit_panel(
     panel: dict[str, Any] | None,
     answer: str,
@@ -398,20 +538,9 @@ def should_emit_panel(
         else:
             return None
 
-    nums = extract_answer_numbers(answer)
-    # Don't clobber template defaults that already match the answer.
-    if nums and panel_numbers_agree(panel, nums):
-        panel = expand_slider_ranges(panel, nums)
-        return panel
-    panel = seed_sliders_from_numbers(panel, nums)
-    panel = expand_slider_ranges(panel, nums)
-    if nums and not panel_numbers_agree(panel, nums):
-        panel = _force_seed_defaults(panel, nums)
-        panel = expand_slider_ranges(panel, nums)
-        if not panel_numbers_agree(panel, nums):
-            logger.info("Suppress interactive: numbers disagree type=%s", vt)
-            return None
-    return panel
+    # Seed sliders only from quantities whose unit / name fits that slider; otherwise keep
+    # the template defaults (a lab with neutral defaults beats one showing wrong numbers).
+    return ground_sliders(panel, answer)
 
 
 def _allow_list_math() -> list[str]:

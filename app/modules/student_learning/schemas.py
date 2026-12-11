@@ -132,6 +132,49 @@ class SessionEndResponse(BaseModel):
     ended_at: datetime
 
 
+class ChapterSubtopicOut(BaseModel):
+    key: str
+    title: str
+    done: bool = False
+    current: bool = False
+
+
+class TopicPointerOut(BaseModel):
+    """A place in the chapter: a topic, or one part (subtopic) of it."""
+
+    topic_key: str
+    topic: str
+    subtopic_key: str | None = None
+    subtopic: str | None = None
+
+
+class ChapterTopicOut(BaseModel):
+    key: str
+    title: str
+    section_number: str | None = None
+    done: bool = False
+    current: bool = False
+    progress_pct: int = 0
+    subtopics: list[ChapterSubtopicOut] = []
+
+
+class ChapterTopicsResponse(BaseModel):
+    chapter_id: int
+    chapter_name: str | None = None
+    status: Literal["not_started", "in_progress", "completed"] = "not_started"
+    progress_pct: int = 0
+    topics_total: int = 0
+    topics_covered: int = 0
+    topics_left: int = 0
+    # Chapter marked complete by the student before every topic was covered.
+    self_marked: bool = False
+    # Where the student stopped (most recent topic / part) and what comes next in book order.
+    current: TopicPointerOut | None = None
+    next: TopicPointerOut | None = None
+    last_studied_at: str | None = None
+    topics: list[ChapterTopicOut] = []
+
+
 class ChapterCompleteResponse(BaseModel):
     chapter_id: int
     status: Literal["completed"]

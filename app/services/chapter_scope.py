@@ -580,6 +580,14 @@ _REFUSAL_ECHO_RE = re.compile(
 )
 
 
+# Words naming a part of the book, not a topic: "Figure 2.7 is not in this chapter" must keep "Figure".
+_BOOK_PART_WORDS = frozenset(
+    {"figure", "figures", "image", "images", "diagram", "diagrams", "picture", "pictures",
+     "photo", "photos", "table", "tables", "page", "pages", "chart", "graph", "activity",
+     "exercise", "example", "section", "check", "show"}
+)
+
+
 def scrub_wrong_premise_echo(
     answer: str,
     query: str,
@@ -606,6 +614,7 @@ def scrub_wrong_premise_echo(
         and t not in _TOPIC_STOPWORDS
         and t not in _META_TUTORING_WORDS
         and t not in _MISHEARD_SKIP_TERMS
+        and t not in _BOOK_PART_WORDS
     ]
     if not planted:
         return text

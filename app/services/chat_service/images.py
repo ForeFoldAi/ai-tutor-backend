@@ -228,6 +228,12 @@ def _db_figures_for_numbers(
     )
 
 
+def _chapter_figure_prefixes(chapter_ids: list[str] | None) -> set[str]:
+    from app.services.image_service.textbook_image_retrieval import chapter_figure_number_prefixes
+
+    return chapter_figure_number_prefixes(chapter_ids)
+
+
 def _db_activities_for_numbers(
     chapter_ids: list[str] | None,
     numbers: list[str],
@@ -390,7 +396,10 @@ async def _select_related_images_for_answer(
     )
     if not picked:
         return picked
-    asked = set(figure_numbers_cited_in_text(question or ""))
+    # Figures the student asked for or the answer names stay, even if they are text-heavy.
+    asked = set(figure_numbers_cited_in_text(question or "")) | set(
+        figure_numbers_cited_in_text(answer or "")
+    )
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(drop_text_heavy, picked, keep_figures=asked), timeout=4.0
@@ -489,3 +498,82 @@ async def _select_related_images_core(
             _log_image_stage("explicit_show_soft_fail_open", soft)
         return soft
     return []
+
+
+_FIG_CITE_PHRASE = (
+    r"fig(?:ure)?s?\.?\s*(?:no\.?|number|#)?\s*[-–:]?\s*{num}(?![\d.]*\d)(?:\s*\([a-z]\))?"
+)
+
+
+def scrub_unknown_figure_cites(
+    answer: str, chapter_ids: list[str] | None, *, question: str = ""
+) -> str:
+    """Drop "check Fig. 2.7" when the chapter has no Fig. 2.7.
+
+    The model sometimes names a figure from another chapter or invents a number; the app then
+    shows no image and the student is sent looking for a figure that is not there.
+    """
+    from app.services.image_service.image_intent_extractor import figure_numbers_cited_in_text
+
+    text = answer or ""
+    # A figure the student asked for stays: "Fig. 2.7 is not in this chapter" is the honest reply.
+    asked = set(figure_numbers_cited_in_text(question or ""))
+    cited = [n for n in figure_numbers_cited_in_text(text) if n not in asked]
+    if not cited or not chapter_ids:
+        return text
+    try:
+        found = _db_figures_for_numbers(chapter_ids, cited)
+    except Exception:
+        logger.warning("figure cite check failed", exc_info=True)
+        return text
+    known = {str(f.get("figure_number") or "").strip() for f in found}
+    unknown = [n for n in cited if n not in known]
+    if not unknown:
+        return text
+    # Fig. 1.17 in a chapter of Fig. 1.x figures is real (its image just wasn't extracted):
+    # keep it. Only another chapter's numbering (Fig. 2.7 here) is scrubbed.
+    try:
+        prefixes = _chapter_figure_prefixes(chapter_ids)
+    except Exception:
+        logger.warning("figure prefix lookup failed", exc_info=True)
+        return text
+    if not prefixes:
+        return text
+    unknown = [n for n in unknown if n.split(".")[0] not in prefixes]
+    if not unknown:
+        return text
+
+    from app.services.image_service.image_intent_extractor import _FIG_NUM_RE, _FIG_REF_QUERY_RE
+
+    def _trim_list(m: re.Match) -> str:
+        """'Figs. 1.7 and 2.9' → 'Fig. 1.7' when only 1.7 exists."""
+        nums = _FIG_NUM_RE.findall(m.group(1))
+        if len(nums) < 2:
+            return m.group(0)
+        keep = [n for n in nums if n in known]
+        if not keep:
+            return f"Fig. {nums[0]}"  # removed by the single-number rules below
+        if len(keep) == 1:
+            return f"Fig. {keep[0]}"
+        return "Figs. " + ", ".join(keep[:-1]) + f" and {keep[-1]}"
+
+    text = _FIG_REF_QUERY_RE.sub(_trim_list, text)
+    for n in unknown:
+        phrase = _FIG_CITE_PHRASE.format(num=re.escape(n))
+        # "(see Fig. 2.7)" / "(Fig. 2.7)" → gone
+        text = re.sub(rf"\s*\(\s*(?:see\s+|refer\s+to\s+)?{phrase}\s*\)", "", text, flags=re.I)
+        # "Check figure no 2.7 to see …" / "Look at Fig. 2.7." → whole clause gone
+        text = re.sub(
+            rf"(?:^|(?<=[.!?]\s))\s*(?:please\s+)?(?:check|see|look\s+at|refer\s+to|observe)\s+"
+            rf"(?:the\s+)?{phrase}[^.!?\n]*[.!?]?",
+            "",
+            text,
+            flags=re.I | re.M,
+        )
+        # Any other mention: "as shown in Figure 2.7" → "as shown in your textbook"
+        text = re.sub(phrase, "your textbook", text, flags=re.I)
+        text = re.sub(
+            r"(^|[.!?]\s+)your textbook", lambda m: m.group(1) + "Your textbook", text, flags=re.M
+        )
+    logger.info("Scrubbed figure cites not in chapter: %s", unknown)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()

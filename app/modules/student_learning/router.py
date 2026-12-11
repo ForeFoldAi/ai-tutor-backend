@@ -10,6 +10,7 @@ from app.modules.auth.dependencies import get_current_user
 from app.modules.student_learning import service as learning_service
 from app.modules.student_learning.schemas import (
     ChapterCompleteResponse,
+    ChapterTopicsResponse,
     LearningOverviewResponse,
     SessionEndResponse,
     SessionHeartbeatResponse,
@@ -73,6 +74,18 @@ def complete_learning_chapter(
     current_user: Annotated[User, Depends(get_current_user)],
 ):
     result = learning_service.complete_chapter(db, current_user, chapter_id)
+    db.commit()
+    return result
+
+
+@router.get("/chapters/{chapter_id}/topics", response_model=ChapterTopicsResponse)
+def get_chapter_topics(
+    chapter_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Topic checklist: topics + subtopics with done flags, % and how many are left."""
+    result = learning_service.get_chapter_topics(db, current_user, chapter_id)
     db.commit()
     return result
 

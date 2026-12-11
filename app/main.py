@@ -811,6 +811,7 @@ async def chapter_chat_stream(
                             "sources",
                             "grounded",
                             "llm_failed",
+                            "topic_tag",
                         )
                         if k in voice_meta
                     }
@@ -828,6 +829,7 @@ async def chapter_chat_stream(
                             "sources",
                             "grounded",
                             "llm_failed",
+                            "topic_tag",
                         )
                         if k in voice_meta
                     }

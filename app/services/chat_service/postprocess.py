@@ -46,8 +46,10 @@ _STRUCTURED_HEADER_RE = re.compile(
 )
 
 
+# A pasted caption ("Fig. 1.7—River water…", "Fig. 1.7: …", "Fig 1.7") — not a prose sentence
+# that happens to start with a figure ("Fig. 2.7 is not in this chapter. Would you like…?").
 _FIG_CAPTION_LINE_RE = re.compile(
-    r"^\s*Fig\.?\s*\d+(?:\.\d+)*\s*(?:[.:—–-]\s*)?.+$",
+    r"^\s*Fig(?:ure)?\.?\s*\d+(?:\.\d+)*(?!\.?\d)\s*(?:(?:[.:—–-]|\s[-–—])\s*[^?]*)?$",
     re.I,
 )
 

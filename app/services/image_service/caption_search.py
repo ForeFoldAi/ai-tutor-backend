@@ -271,6 +271,8 @@ def tidy_caption(text: str) -> str:
     t = re.sub(r"\s+", " ", text or "").strip(" ;,:-–—")
     if not t:
         return ""
+    # A phrase printed twice by the PDF layer: "visible along the visible along the bent".
+    t = re.sub(r"\b((?:[A-Za-z]+ ){2,5})\1", r"\1", t + " ").strip()
     if not re.search(r"\([b-d]\)", t):
         t = re.sub(r"^\(?[a-d]\)\s*", "", t)  # lone leading panel label
     words = t.split()
@@ -281,7 +283,30 @@ def tidy_caption(text: str) -> str:
 
 
 _LABEL_PREFIX_RE = re.compile(r"^(?:diagram|illustration|figure|image|picture)\s*(?:—|-|:|of|showing)\s*", re.I)
+_DANGLING_END_RE = re.compile(
+    r"\b(?:we|the|a|an|of|to|and|or|your|our|is|are|was|were|with|using|in|on|for|that|since|by|as|at|from|this|these|its)\s*$",
+    re.I,
+)
 _FRAGMENT_START_RE = re.compile(r"^(?:that|which|and|but|so|then|if|because|or|where|when)\b", re.I)
+
+
+# Page text that landed in a figure's caption: an activity / table heading, an exercise
+# question ("2. shows three different situations…"), or the running page header.
+_NOT_A_CAPTION_RE = re.compile(
+    r"^(?:activity|table|exercise|let\s+us|keep\s+the\s+curiosity|chapter)\b\s*[\d.:—–-]*"
+    r"|^\d{1,2}[.)]\s+(?:[a-z]|\w+\s+[a-z])",
+    re.I,
+)
+
+
+def caption_is_page_text(text: str | None, chapter_title: str | None = None) -> bool:
+    """True when a figure's caption is really page text (see _NOT_A_CAPTION_RE) or junk."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    if not t:
+        return False
+    if _NOT_A_CAPTION_RE.search(t):
+        return True
+    return caption_looks_broken(t, chapter_title)
 
 
 def caption_looks_broken(text: str | None, chapter_title: str | None = None) -> bool:
@@ -293,8 +318,14 @@ def caption_looks_broken(text: str | None, chapter_title: str | None = None) -> 
     body = _LABEL_PREFIX_RE.sub("", t).strip()
     if not body:
         return True
+    if chapter_title:
+        # "Illustration of 2. The Baudhayana-Pythagoras Theorem: are on the hypotenuse…"
+        ch = re.escape(re.sub(r"\s+", " ", chapter_title).strip())
+        body = re.sub(rf"^(?:{ch})\s*[:—–-]\s*", "", body, flags=re.I).strip() or body
     if body[0].islower() or _FRAGMENT_START_RE.match(body) or body.endswith("…"):
         return True
+    if _DANGLING_END_RE.search(body):
+        return True  # cut off mid-sentence: "Since AB ‖ CD, we"
     if "?" in body.rstrip("?"):
         return True
     if chapter_title:

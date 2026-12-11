@@ -82,7 +82,7 @@
       { "class": "8", "strand": "Chemistry", "topic": "Combustion and flame", "kind": "experiment", "visualizationType": "combustion-flame-lab", "renderMode": "2d" },
       { "class": "8", "strand": "Chemistry", "topic": "Chemical effects of electric current (electrolysis)", "kind": "experiment", "visualizationType": "electrolysis-lab", "renderMode": "2d" },
       { "class": "8", "strand": "Physics", "topic": "Force and pressure", "kind": "experiment", "visualizationType": "force-pressure-lab", "renderMode": "2d" },
-      { "class": "8", "strand": "Physics", "topic": "Friction", "kind": "experiment", "visualizationType": "motion-grapher", "renderMode": "2d" },
+      { "class": "8", "strand": "Physics", "topic": "Friction", "kind": "experiment", "visualizationType": "friction-lab", "renderMode": "2d" },
       { "class": "8", "strand": "Physics", "topic": "Sound (production, propagation, pitch/loudness)", "kind": "experiment", "visualizationType": "sound-wave-lab", "renderMode": "2d" },
       { "class": "8", "strand": "Physics", "topic": "Some natural phenomena (lightning, earthquakes)", "kind": "concept", "visualizationType": "concept-explorer", "renderMode": "2d" },
       { "class": "8", "strand": "Physics", "topic": "Light (laws of reflection, human eye intro)", "kind": "experiment", "visualizationType": "light-optics-bench", "renderMode": "3d" },

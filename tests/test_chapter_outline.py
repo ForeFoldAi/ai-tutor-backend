@@ -193,4 +193,4 @@ def test_unnumbered_chapters_use_the_outline():
         "A Concrete Example",
         "Wisdom Paves the Way",
     ]
-    assert all(set(r) == {"key", "title"} for r in rows)
+    assert all({"key", "title"} <= set(r) <= {"key", "title", "subtopics", "page"} for r in rows)

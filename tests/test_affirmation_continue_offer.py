@@ -68,18 +68,77 @@ def test_bare_yes_after_specific_see_how_offer_continues_despite_ack_act():
     assert "legitimate government" in override["instruction"].lower()
 
 
-def test_bare_yes_after_choice_menu_stays_affirmation():
+def test_bare_yes_after_choice_menu_starts_first_choice():
+    """'yes' to a choice menu starts the first choice instead of re-asking the menu (loop bug)."""
+    from app.services.chat_service.dialogue import accepted_offer
+
     history = [
         {"role": "user", "content": "what is weather"},
         {"role": "assistant", "content": _CHOICE_MENU},
     ]
-    assert not _is_accepting_tutor_continue_offer("Yes", history)
-    assert _is_affirmation_followup("Yes", history)
-    assert _resolve_answer_type("Yes", conversation_history=history) == "affirmation"
+    assert accepted_offer("Yes", history) == "a real-life example"
+    assert _is_accepting_tutor_continue_offer("Yes", history)
+    assert not _is_affirmation_followup("Yes", history)
     assert (
         _resolve_answer_type("Yes", conversation_history=history, dialogue_act="ack")
-        == "affirmation"
+        == "paragraph"
     )
+    # "thanks" to the same menu is still an acknowledgment
+    assert _is_affirmation_followup("thanks", history)
+
+
+_NATURAL_RESOURCES_OFFER = (
+    "Natural resources are materials and substances that occur in nature and are valuable "
+    "to humans.\n\nWould you like a real-life example of how a natural element becomes a resource?"
+)
+
+
+def test_yes_to_would_you_like_a_example_offer():
+    """Reported bug: 'yes' got 'You're welcome! … would you like a real-life example, a quiz…'."""
+    from app.services.chat_service.dialogue import accepted_offer, offer_followup_query
+
+    history = [
+        {"role": "user", "content": "what is natural resources"},
+        {"role": "assistant", "content": _NATURAL_RESOURCES_OFFER},
+    ]
+    assert accepted_offer("yes", history) == (
+        "a real-life example of how a natural element becomes a resource"
+    )
+    assert (
+        _resolve_answer_type("yes", conversation_history=history, dialogue_act="ack")
+        == "paragraph"
+    )
+    override = _continue_offer_prompt_override("yes", history)
+    assert "you're welcome" in override["instruction"].lower()  # told NOT to say it
+    q = offer_followup_query("yes", history)
+    assert "real-life example" in q and "natural resources" in q
+
+
+def test_offer_phrasings_are_recognised():
+    from app.services.chat_service.dialogue import accepted_offer
+
+    for offer, expect in [
+        ("Do you want a quick quiz?", "a quick quiz"),
+        ("Shall I give you an example?", "give you an example"),
+        ("Would you like me to explain renewable resources next?", "explain renewable resources next"),
+        ("Want me to show Fig. 1.7?", "show Fig. 1.7"),
+    ]:
+        history = [{"role": "user", "content": "x"}, {"role": "assistant", "content": offer}]
+        assert accepted_offer("yes", history) == expect, offer
+
+
+def test_no_or_thanks_does_not_accept_offer():
+    from app.services.chat_service.dialogue import accepted_offer
+
+    history = [
+        {"role": "user", "content": "x"},
+        {"role": "assistant", "content": _NATURAL_RESOURCES_OFFER},
+    ]
+    assert accepted_offer("thanks", history) is None
+    assert accepted_offer("no not now", history) is None
+    # a check question is not an offer
+    check = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "Does that make sense?"}]
+    assert accepted_offer("yes", check) is None
 
 
 def test_good_thanks_mid_lesson_is_affirmation_not_greeting():

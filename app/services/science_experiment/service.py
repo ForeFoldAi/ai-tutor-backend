@@ -250,6 +250,12 @@ def finalize_science_answer(
         return clean, None
     if not allow_fallback and experiment is None:
         return clean, None
+    from app.services.science_experiment.experiment_catalog import query_lab_rule
+
+    rule_matched, rule_type = query_lab_rule(query)
+    if rule_matched and rule_type is None:
+        # e.g. solubility: no lab shows it, and a states-of-matter lab would mislead.
+        return _drop_missing_slider_cues(clean, None), None
 
     text = match_text(clean, query)
     catalog = build_fallback_science_experiment(text, class_level) if allow_fallback else None
@@ -284,9 +290,50 @@ def finalize_science_answer(
         exp_type = str((query_catalog.get("experiment") or {}).get("experimentType") or "")
         if exp_type not in _GENERIC_TYPES and exp_type != "concept-explorer":
             grounded = query_catalog
+    if rule_matched and rule_type and (grounded or {}).get("experiment", {}).get("experimentType") != rule_type:
+        from app.services.interactive_grounding import ground_sliders
+        from app.services.science_experiment.visual_catalog import build_for_type
+
+        grounded = ground_sliders(build_for_type(rule_type, class_level), clean)
     if grounded is None:
-        return clean, None
-    return clean, _lint_procedure_safety(_tune_defaults(grounded, query))
+        return _drop_missing_slider_cues(clean, None), None
+    final = _lint_procedure_safety(_tune_defaults(grounded, query))
+    return _drop_missing_slider_cues(clean, final), final
+
+
+# "Try adjusting the "turns" slider in the simulation below…" — fine only when that slider exists.
+_SLIDER_CUE_RE = re.compile(
+    r"[^.!?\n]*(?:\bsliders?\b|\b(?:simulation|interactive|lab)\s+(?:below|above)\b|\bin\s+the\s+(?:simulation|interactive))[^.!?\n]*[.!?]?",
+    re.I,
+)
+_CUE_VERB_RE = re.compile(r"\b(?:try|use|adjust|change|move|drag|slide|switch|play|watch|see|explore|increase|decrease)\b", re.I)
+
+
+def _drop_missing_slider_cues(text: str, lesson: dict[str, Any] | None) -> str:
+    """Remove sentences that send the student to a lab or slider the panel does not have."""
+    exp = (lesson or {}).get("experiment") if isinstance(lesson, dict) else None
+    labels: list[str] = []
+    if isinstance(exp, dict):
+        for sl in exp.get("sliders") or []:
+            if isinstance(sl, dict):
+                labels.append(f"{sl.get('id') or ''} {sl.get('label') or ''}".lower())
+
+    def keep(m: re.Match[str]) -> str:
+        sent = m.group(0)
+        if not _CUE_VERB_RE.search(sent):
+            return sent
+        if not isinstance(exp, dict):
+            return ""  # no lab at all: drop "try the simulation below"
+        named = re.findall(r"[\"“'‘]([^\"”'’]{2,30})[\"”'’]\s+slider|\b(\w+)\s+slider\b", sent, re.I)
+        words = [w.lower() for pair in named for w in pair if w]
+        words = [w for w in words if w not in {"the", "a", "this", "each", "every"}]
+        if words and not any(any(w in lab for lab in labels) or any(lw in w for lab in labels for lw in lab.split() if len(lw) > 3) for w in words):
+            return ""
+        return sent
+
+    out = _SLIDER_CUE_RE.sub(keep, text or "")
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
 def _tune_defaults(lesson: dict[str, Any], query: str) -> dict[str, Any]:

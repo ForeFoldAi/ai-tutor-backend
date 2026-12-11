@@ -28,12 +28,17 @@ logger = logging.getLogger(__name__)
 PROVIDER = os.environ.get("WEB_SEARCH_PROVIDER", "tavily").strip().lower()
 API_KEY = os.environ.get("WEB_SEARCH_API_KEY", "").strip()
 TIMEOUT_SEC = float(os.environ.get("WEB_SEARCH_TIMEOUT_SEC", "5"))
+# Tavily is noticeably slower with include_images + descriptions; 5s timed out on map asks.
+IMAGE_TIMEOUT_SEC = float(os.environ.get("WEB_SEARCH_IMAGE_TIMEOUT_SEC", "12"))
 MAX_RESULTS = int(os.environ.get("WEB_SEARCH_MAX_RESULTS", "5"))
 MAX_IMAGES = int(os.environ.get("WEB_SEARCH_MAX_IMAGES", "4"))
 # Comma list; results from these sites are never shown to students.
 BLOCKED_DOMAINS = {
     d.strip().lower()
-    for d in os.environ.get("WEB_SEARCH_BLOCKED_DOMAINS", "reddit.com,4chan.org,x.com,twitter.com,tiktok.com").split(",")
+    for d in os.environ.get(
+        "WEB_SEARCH_BLOCKED_DOMAINS",
+        "reddit.com,4chan.org,x.com,twitter.com,tiktok.com,instagram.com,facebook.com,pinterest.com",
+    ).split(",")
     if d.strip()
 }
 # Preferred for school students; ranked first when they appear.
@@ -263,16 +268,18 @@ def search(
     today: datetime | None = None,
     factual: bool = False,
     want_images: bool | None = None,
+    force: bool = False,
 ) -> WebSearch | None:
     """Top web results for *question*, or None (disabled, not needed, or failed).
 
     *factual*: also search for "who/what/when" facts, not only time-sensitive questions.
     *want_images*: fetch Tavily images when the student asked for a picture (auto-detected if None).
+    *force*: the student switched on web search — skip the "is a search needed?" checks.
     """
     if not enabled():
         return None
     image_ask = wants_images(question) if want_images is None else want_images
-    if not (needs_web(question, today=today) or (factual and FOR_FACTS) or image_ask):
+    if not (force or needs_web(question, today=today) or (factual and FOR_FACTS) or image_ask):
         return None
     if PROVIDER not in _PROVIDERS:
         logger.warning("WEB_SEARCH_PROVIDER=%r is not supported", PROVIDER)
@@ -284,15 +291,24 @@ def search(
         return hit[1]
     news = bool(re.search(r"\b(news|latest|today|yesterday|this week|who won|results?|score|election)\b", query, re.I))
     images: list[WebImage] = []
-    try:
-        with httpx.Client(timeout=TIMEOUT_SEC) as client:
-            if PROVIDER == "tavily":
-                raw, images = _tavily(client, query, news, include_images=image_ask)
-            else:
-                raw = _PROVIDERS[PROVIDER](client, query, news)  # type: ignore[operator]
-    except Exception as exc:
-        logger.warning("web search failed (%s): %s", PROVIDER, exc)
-        return None
+    timeout = IMAGE_TIMEOUT_SEC if image_ask else TIMEOUT_SEC
+    # Image asks get one retry on timeout: a missed map is very visible to the student.
+    attempts = 2 if image_ask else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                if PROVIDER == "tavily":
+                    raw, images = _tavily(client, query, news, include_images=image_ask)
+                else:
+                    raw = _PROVIDERS[PROVIDER](client, query, news)  # type: ignore[operator]
+            break
+        except httpx.TimeoutException as exc:
+            logger.warning("web search timed out (%s, attempt %d/%d): %s", PROVIDER, attempt, attempts, exc)
+            if attempt == attempts:
+                return None
+        except Exception as exc:
+            logger.warning("web search failed (%s): %s", PROVIDER, exc)
+            return None
     seen: set[str] = set()
     results: list[WebResult] = []
     for r in _rank([r for r in raw if r.url.startswith("http") and not _blocked(r.url)]):
@@ -336,6 +352,25 @@ def prompt_block(found: WebSearch) -> str:
             "when these web images are present (you may still mention the textbook as extra help)."
         )
     return "\n\n".join(lines)
+
+
+IMAGES_UNAVAILABLE_BLOCK = (
+    "WEB IMAGES UNAVAILABLE: The student asked for a picture/map and the app normally shows web "
+    "images, but loading them failed this time. Say in one short line that the pictures couldn't "
+    "load right now and they can ask again in a moment, then help in words. Do NOT say you cannot "
+    "show, display, generate or send images or maps, and do NOT invent image URLs or markdown image links."
+)
+
+
+WEB_SEARCH_TOGGLE_HINT = (
+    "WEB SEARCH BUTTON: No live web search ran for this question. The app has a \"Web search\" button "
+    "just below the message box. If you cannot answer confidently from what you know — a specific "
+    "company, organisation, local place, person, product, or anything recent — say briefly what you "
+    "don't know, then suggest in one friendly sentence that they turn on the \"Web search\" button below "
+    "and ask again to get live results from the web. Use this instead of sending them to a website or "
+    "support team. Do NOT mention the button when you answered fully, for school/textbook concepts you "
+    "can explain, or for questions about their own progress or the platform."
+)
 
 
 def sources_payload(found: WebSearch) -> list[dict]:

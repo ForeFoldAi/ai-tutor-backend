@@ -610,6 +610,32 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
 ]
 
 
+# The question's own concept decides the lab before any fuzzy matching. A type of None
+# means no lab fits that concept (better no lab than an unrelated one).
+_QUERY_LAB_RULES: list[tuple[re.Pattern[str], str | None]] = [
+    (re.compile(r"\belectro-?magnets?\b", re.I), "electromagnet-lab"),
+    (
+        re.compile(
+            r"\b(?:liquid|water)\s+pressure\b|\b(?:water|liquid)\s+columns?\b"
+            r"|\bpressure\b[^.?!]{0,50}\b(?:depth|deeper|height\s+of\s+(?:the\s+)?(?:water|liquid))\b"
+            r"|\b(?:depth|deeper)\b[^.?!]{0,40}\bpressure\b",
+            re.I,
+        ),
+        "liquid-pressure-lab",
+    ),
+    (re.compile(r"\bfriction|\brough\b[^.?!]{0,40}\bsmooth\b|\bsmooth\b[^.?!]{0,40}\brough\b", re.I), "friction-lab"),
+    (re.compile(r"\b(?:dissolv\w*|solubility|soluble|insoluble|saturated)\b", re.I), None),
+]
+
+
+def query_lab_rule(query: str) -> tuple[bool, str | None]:
+    """(matched, lab type) for a question whose concept fixes the lab; type None = no lab fits."""
+    for pattern, etype in _QUERY_LAB_RULES:
+        if pattern.search(query or ""):
+            return True, etype
+    return False, None
+
+
 def match_science_experiment(query: str, class_level: str = "") -> dict[str, Any]:
     """Match query to the best science experiment. Always returns a lesson dict."""
     from app.services.science_experiment.topic_ontology import (
@@ -622,6 +648,9 @@ def match_science_experiment(query: str, class_level: str = "") -> dict[str, Any
     q = (query or "").strip()
     if not q:
         return build_for_type("concept-explorer", class_level)
+    matched, fixed_type = query_lab_rule(q)
+    if matched:
+        return build_for_type(fixed_type or "concept-explorer", class_level)
 
     # Ontology rows win when the query names a syllabus topic (Phase 5).
     ont = pick_ontology_topic(q, class_level)
