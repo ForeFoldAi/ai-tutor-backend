@@ -347,6 +347,26 @@ def _chapter_meta_prompt_override(
                 "Write the complete numbered topic list now, then ask which topic to start with:"
             ),
         }
+    from app.services.chat_service.turn_rules import asks_for_experiment
+
+    if asks_for_experiment(q):
+        # Live audit 2026-12-14: after a chapter walkthrough the model answered "show me an
+        # experiment for this chapter" with another walkthrough.
+        return {
+            "instruction": (
+                "The student wants an experiment / hands-on activity, not a chapter summary. "
+                "Pick ONE activity from the CHAPTER CONTEXT (use its name, e.g. \"Activity 4.3\"), "
+                "best one for the topic just taught. If the context has none, give one simple safe "
+                "experiment and say it is not from the book. Never summarise the chapter or list topics."
+            ),
+            "length_policy": "RESPONSE LENGTH: about 120-180 words.",
+            "interaction_policy": "End with ONE question asking what the student predicts will happen.",
+            "explanation_structure": (
+                "Use these bold headings: **Aim**, **You need**, **Steps** (3-5 numbered), "
+                "**What you observe**, **What it shows**."
+            ),
+            "user_closing": "Write the one activity now with Aim, You need, Steps, What you observe, What it shows:",
+        }
     from app.services.chapter_scope import is_gap_check_query
 
     if is_gap_check_query(q):

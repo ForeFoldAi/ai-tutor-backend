@@ -148,6 +148,24 @@ _WHISPER_JUNK_PHRASES = frozenset(
 )
 _SHORT_OK = frozenset({"ok", "okay", "yes", "no", "hi", "hey", "bye", "stop", "wait", "why", "how"})
 
+# A quiz answer is often one short number ("6", "15", "six", "ten", "-3", "2.5", "3/4").
+# Keep in sync with NUMBER_WORDS / isNumericAnswer in Voice stt-quality.ts.
+_NUMBER_WORDS = frozenset(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy "
+    "eighty ninety hundred thousand million half".split()
+)
+_NUMERIC_TOKEN = re.compile(r"^[-−]?\d+(?:[.,/]\d+)?%?$")
+
+
+def is_numeric_answer(text: str) -> bool:
+    """True for a bare spoken number: "6", "Fifteen.", "minus 3", "twenty one", "2.5"."""
+    words = [re.sub(r"^[^\w−-]+|[^\w%]+$", "", w).lower() for w in (text or "").split()]
+    words = [w for w in words if w and w not in ("minus", "negative", "and", "point", "a")]
+    if not words or len(words) > 4:
+        return False
+    return all(_NUMERIC_TOKEN.match(w) or w in _NUMBER_WORDS for w in words)
+
 
 def _junk_normalize(text: str) -> str:
     t = re.sub(r"[\[\](){}]", " ", (text or "").lower())
@@ -171,6 +189,8 @@ def is_whisper_hallucination(text: str) -> bool:
 def is_meaningful_voice_transcript(text: str) -> bool:
     """Reject punctuation-only and Whisper junk before a voice turn is committed."""
     raw = (text or "").strip()
+    if is_numeric_answer(raw):
+        return True
     if len(raw) < 2:
         return False
     if is_whisper_hallucination(raw):

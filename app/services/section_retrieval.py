@@ -209,6 +209,7 @@ def retrieve_for_tutor_query(
     chapter_ids: list[str] | None,
     chapter_names: list[str] | None = None,
     k: int | None = None,
+    context_chars: int | None = None,
 ) -> tuple[list[Any], HeadingScope, str]:
     """
     Return (docs, scope, extra_prompt_instruction).
@@ -217,12 +218,18 @@ def retrieve_for_tutor_query(
     """
     semantic_k = k if k is not None else RETRIEVAL_K
     breadth = query_breadth(query)
+    from app.services.context_builder import build_context_docs, concept_search_query
+
+    # Numerical problems are searched by concept, not by their numbers.
+    search_query = concept_search_query(query)
+    if search_query != query:
+        logger.info("[RAG] concept search %r -> %r", (query or "")[:60], search_query[:80])
     wide_k = max(semantic_k, SECTION_WIDE_K)
     if breadth in ("broad", "chapter"):
         wide_k = max(wide_k, 16)
 
     semantic = retrieve_from_collection(
-        query,
+        search_query,
         collection_name=collection_name,
         chapter_ids=chapter_ids,
         chapter_names=chapter_names,
@@ -233,7 +240,7 @@ def retrieve_for_tutor_query(
     from app.services.hybrid_retrieval import hybrid_rank, rerank
 
     if not chapter_ids:
-        semantic = rerank(query, semantic)
+        semantic = rerank(search_query, semantic)
         scope = resolve_heading_scope(query, semantic)
         if breadth in ("broad", "chapter") and scope.kind == "subsection":
             scope = HeadingScope(kind="general")
@@ -262,7 +269,7 @@ def retrieve_for_tutor_query(
         chapter_chunks, semantic = _drop_next_chapter_bridge(query, chapter_chunks, semantic)
     # Keyword + dense, fused and reranked: exact textbook terms no longer fall through.
     semantic = hybrid_rank(
-        query,
+        search_query,
         semantic,
         chapter_chunks,
         cache_key=f"{collection_name}|{','.join(sorted(str(c) for c in chapter_ids))}",
@@ -287,6 +294,21 @@ def retrieve_for_tutor_query(
         semantic_ranked=semantic,
         max_chunks=max_chunks,
     )
+    docs = with_worked_example(query, docs, chapter_chunks or [])
+    if breadth != "chapter":
+        from app.config import CONTEXT_CHAR_BUDGET
+
+        # Whole section / neighbours / whole chapter, in reading order, within the same budget.
+        from app.services.chapter_brief import brief_chars_for
+
+        budget = context_chars or CONTEXT_CHAR_BUDGET
+        docs = build_context_docs(
+            docs,
+            chapter_chunks or [],
+            # Room is kept for the chapter brief that goes on top of these passages.
+            char_budget=budget - brief_chars_for(budget),
+            scope_kind=scope.kind,
+        )
     if breadth == "chapter" and catalog:
         docs = _merge_unique(
             _spread_chapter_chunks(catalog, min(24, MAIN_SECTION_MAX_CHUNKS)),
@@ -522,3 +544,39 @@ def related_images_for_heading_scope(
         top_n=fallback_top_n,
         conversation_history=conversation_history,
     )
+
+
+_WORKED_EXAMPLE_RE = re.compile(r"\bExample\s*\d+|\bSolution\s*[:.]", re.I)
+_MATHY_QUERY_RE = re.compile(
+    r"\d|\b(solve|calculate|find|simplify|how (?:do|to)|method|steps?|example|formula|"
+    r"factori[sz]e|expand|equation|fraction|percent|area|volume|interest|ratio)\b",
+    re.I,
+)
+
+
+def with_worked_example(query: str, docs: list[Any], chapter_chunks: list[Any]) -> list[Any]:
+    """Phase 2, item 12: a maths question also gets the NCERT worked example from its section.
+
+    The model then follows the textbook's own method and layout instead of inventing one.
+    Only added when none of the selected chunks already holds a worked example.
+    """
+    if not docs or not chapter_chunks or not _MATHY_QUERY_RE.search(query or ""):
+        return docs
+    if any(_WORKED_EXAMPLE_RE.search(getattr(d, "page_content", "") or "") for d in docs):
+        return docs
+    sections = {
+        (getattr(d, "metadata", {}) or {}).get("section_number")
+        for d in docs[:3]
+        if (getattr(d, "metadata", {}) or {}).get("section_number")
+    }
+    if not sections:
+        return docs
+    have = {id(d) for d in docs}
+    for chunk in chapter_chunks:
+        meta = getattr(chunk, "metadata", {}) or {}
+        if id(chunk) in have or meta.get("section_number") not in sections:
+            continue
+        if _WORKED_EXAMPLE_RE.search(getattr(chunk, "page_content", "") or ""):
+            logger.info("[RAG] + worked example from section %s", meta.get("section_number"))
+            return [*docs, chunk]
+    return docs

@@ -540,7 +540,86 @@ def should_emit_panel(
 
     # Seed sliders only from quantities whose unit / name fits that slider; otherwise keep
     # the template defaults (a lab with neutral defaults beats one showing wrong numbers).
-    return ground_sliders(panel, answer)
+    grounded = ground_sliders(panel, answer)
+    if kind == "math" and vt == "number-line":
+        grounded = seed_number_line(grounded, answer)
+    elif kind == "math":
+        grounded = seed_operands(grounded, answer)
+    return grounded
+
+
+_OPERAND_PAIRS = (("a", "b"), ("value1", "value2"), ("A", "B"), ("x", "y"), ("rows", "cols"))
+_OP_WORDS = r"(?:\+|-|−|×|x|\*|÷|/|plus|minus|times|multiplied by|divided by|into)"
+
+
+def seed_operands(panel: dict[str, Any] | None, answer: str) -> dict[str, Any] | None:
+    """Phase 4 #21: any two-number lab (a & b, value1 & value2…) opens on the numbers asked.
+
+    "What is 7 times 8?" opened the multiplication lab on its default 3 × 4. Only sliders the
+    answer did not already set are touched, and only when both numbers fit the slider's scale.
+    """
+    viz = (panel or {}).get("visualization")
+    if not isinstance(viz, dict):
+        return panel
+    sliders = [s for s in (viz.get("sliders") or []) if isinstance(s, dict)]
+    ids = {str(s.get("id")): s for s in sliders}
+    pair = next((p for p in _OPERAND_PAIRS if p[0] in ids and p[1] in ids), None)
+    if not pair:
+        return panel
+    m = re.search(rf"(?<![\d.])(\d{{1,4}})\s*{_OP_WORDS}\s*(\d{{1,4}})(?!\d|\.\d)", answer or "", re.I)
+    if not m:
+        return panel
+    values = (int(m.group(1)), int(m.group(2)))
+    new_sliders = []
+    for s in viz.get("sliders") or []:
+        if isinstance(s, dict) and str(s.get("id")) in pair:
+            v = values[pair.index(str(s.get("id")))]
+            try:
+                smin, smax = float(s.get("min", 0)), float(s.get("max", v))
+            except (TypeError, ValueError):
+                new_sliders.append(s)
+                continue
+            if v < smin or v > max(smax * 2, smax + 10):
+                return panel  # numbers this lab can't show sensibly: keep its defaults
+            s = {**s, "default": v, "max": s.get("max", v) if v <= smax else v}
+        new_sliders.append(s)
+    return {**panel, "visualization": {**viz, "sliders": new_sliders}}
+
+
+def seed_number_line(panel: dict[str, Any] | None, answer: str) -> dict[str, Any] | None:
+    """Start the number line on the sum being talked about: "4 plus 5 plus 6" → start 4, jump 5.
+
+    The template opens at 3 + 4 (or 5 + 3) whatever was asked, so a student asked for
+    4 + 5 + 6 watched an unrelated jump. Only the first step is shown: the lab draws one
+    jump and stating the full total would give the answer to the check question away.
+    """
+    from app.services.spoken_arithmetic import first_operation
+
+    viz = (panel or {}).get("visualization")
+    if not isinstance(viz, dict):
+        return panel
+    op = first_operation(answer)
+    if not op:
+        return panel
+    start, jump = (int(v) if float(v).is_integer() else v for v in op)
+    sliders = []
+    for s in viz.get("sliders") or []:
+        if not isinstance(s, dict) or s.get("id") not in ("start", "jump"):
+            sliders.append(s)
+            continue
+        value = start if s["id"] == "start" else jump
+        s2 = dict(s)
+        try:
+            lo, hi = float(s2.get("min", value)), float(s2.get("max", value))
+        except (TypeError, ValueError):
+            lo, hi = float(value), float(value)
+        s2["default"] = value
+        s2["min"] = min(lo, value)
+        s2["max"] = max(hi, value)
+        sliders.append(s2)
+    if not any(isinstance(s, dict) and s.get("id") == "start" for s in sliders):
+        return panel
+    return {**panel, "visualization": {**viz, "sliders": sliders}}
 
 
 def _allow_list_math() -> list[str]:

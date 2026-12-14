@@ -74,7 +74,11 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     (re.compile(r"\b(solve|find\s+(?:the\s+)?(?:value|number)|linear\s+equation|equation)\b", re.I), "algebra-stepper", 80),
     (re.compile(r"\b\d*x\s*[\+\-]\s*\d+\s*=|[a-z]\s*[\+\-]\s*\d+\s*=", re.I), "algebra-stepper", 85),
     (re.compile(r"\b(cost|pens?|rupees?|rs\.?|price)\b.*\b(find|solve)\b", re.I), "algebra-stepper", 70),
-    (re.compile(r"\b(compound\s+interest|discount|GST|tax)\b", re.I), "compound-interest-visual", 90),
+    (re.compile(r"\bcompound(?:ed)?\s+(?:interest|annually|half[\s-]yearly|quarterly)\b", re.I), "compound-interest-visual", 90),
+    # 2/3 + 1/4 is fraction work, not an equation to solve ("simplify" alone said algebra).
+    (re.compile(r"\b\d+\s*/\s*\d+\s*[+\-×x*÷]\s*\d+\s*/\s*\d+", re.I), "fractions", 92),
+    # 12% tax on an income is one percentage, not money growing year on year.
+    (re.compile(r"\b(discount|GST|tax(?:es)?)\b", re.I), "percent-circle", 85),
     (re.compile(r"\b(angle\s+of\s+elevation|heights?\s+and\s+distances?)\b", re.I), "heights-distances-scene", 95),
     (re.compile(r"\b(quadratic|parabola|discriminant)\b", re.I), "linear-graph", 90),
     (re.compile(r"\b(simplif(?:y|ying)|transpose)\b", re.I), "algebra-stepper", 85),

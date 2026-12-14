@@ -1,0 +1,67 @@
+[
+ {
+  "collection": "CBSE_CLASS_5_Mathematics",
+  "chapter_id": "886",
+  "class_level": "CLASS_5",
+  "board": "CBSE",
+  "subject": "Mathematics",
+  "chapter": "Chapter 1: We the Travellers — I",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "ok, next",
+   "ok, next",
+   "__RESUME__"
+  ]
+ },
+ {
+  "collection": "CBSE_CLASS_10_Science",
+  "chapter_id": "642",
+  "class_level": "CLASS_10",
+  "board": "CBSE",
+  "subject": "Science",
+  "chapter": "Chapter 4 Carbon and its Compounds",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "ok, next",
+   "Can you show me an experiment or lab for this chapter?"
+  ]
+ },
+ {
+  "collection": "STATE_BOARD_CLASS_8_ENGLISH",
+  "chapter_id": "331",
+  "class_level": "CLASS_8",
+  "board": "STATE_BOARD",
+  "subject": "ENGLISH",
+  "chapter": "Chapter 7.C: Reading C. I Can Take Care of Myself",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "What is the main message of 'I Can Take Care of Myself'?",
+   "Show me a picture from this lesson."
+  ]
+ },
+ {
+  "collection": "STATE_BOARD_CLASS_6_Mathematics",
+  "chapter_id": "137",
+  "class_level": "CLASS_6",
+  "board": "STATE_BOARD",
+  "subject": "Mathematics",
+  "chapter": "Chapter 13: Practical Geometry",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "Show me the figure for constructing an angle of 60 degrees.",
+   "To bisect an angle, I can draw the arcs with any different radius each time, right?"
+  ]
+ },
+ {
+  "collection": "CBSE_CLASS_6_Social",
+  "chapter_id": "860",
+  "class_level": "CLASS_6",
+  "board": "CBSE",
+  "subject": "Social",
+  "chapter": "1. Locating Places on the Earth",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "ok, next"
+  ]
+ }
+]

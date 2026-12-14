@@ -251,6 +251,22 @@ def match_math_visualization(
     return _grade_band_default(class_num, class_level)
 
 
+def names_math_topic(text: str, class_level: str = "") -> bool:
+    """True when some topic rule matches; False means only the per-class default would."""
+    from app.services.math_lesson.textbook_catalog import TRAPEZIUM_AREA_RE
+    from app.services.math_lesson.topic_ontology import pick_ontology_topic
+    from app.services.math_lesson.visual_matcher import pick_best_visualization_rule
+
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(
+        TRAPEZIUM_AREA_RE.search(t)
+        or pick_ontology_topic(t, class_level)
+        or pick_best_visualization_rule(t, _TOPIC_RULES + ELEMENTARY_TOPIC_RULES)
+    )
+
+
 def match_query_topic_visualization(query: str, class_level: str = "") -> dict[str, Any] | None:
     """The visual the student's own words ask for, or None when they name no topic ("why?", "yes")."""
     from app.services.math_lesson.topic_ontology import pick_ontology_topic

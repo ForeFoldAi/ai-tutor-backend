@@ -18,3 +18,15 @@ def test_sum_chain_steps_are_corrected():
         "c^2 = 5^2 + 12^2 = 169",
     ]:
         assert f(ok) == ok, ok
+
+
+def test_result_followed_by_more_working_is_left_alone():
+    from app.services.arithmetic_check import fix_arithmetic_claims as f
+
+    for ok in [
+        "45 = 3 × 3 × 5 = 3^2 × 5. 50 = 2 × 5 × 5 = 2 × 5^2.",
+        "2 × 6 = 12^2 is not the same thing",
+        "3 × 4 = 12 + 0",
+    ]:
+        assert f(ok) == ok, ok
+    assert f("3 × 4 = 11.") == "3 × 4 = 12."

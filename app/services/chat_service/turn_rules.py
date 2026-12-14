@@ -137,6 +137,21 @@ def is_complaint(query: str) -> bool:
     return bool(_COMPLAINT_RE.search(query or ""))
 
 
+_TOPIC_WRAP_RE = re.compile(
+    r"^\W*(?:ok(?:ay)?|yes|yeah|great|cool|thanks?|thank you|alright|nice)?[\s,!.]*"
+    r"(?:i\s+(?:understood|understand|get it|got it)(?:\s+(?:it|now|this|that))?|got it|understood|"
+    r"(?:that|it)(?:'s| is)\s+(?:clear|easy)(?:\s+now)?|makes sense(?:\s+now)?|i(?:'m| am)\s+done(?:\s+with\s+this)?|"
+    r"what(?:'s| is)\s+next|next topic|let'?s\s+move\s+on|move on)\b[\s\w,!.]{0,30}$",
+    re.I,
+)
+
+
+def is_topic_wrap(query: str) -> bool:
+    """'I understood', 'got it, next topic' — the student is closing the current topic."""
+    q = (query or "").strip()
+    return bool(q) and len(q.split()) <= 10 and bool(_TOPIC_WRAP_RE.search(q))
+
+
 def is_non_answer(query: str) -> bool:
     """While a quiz is open: the message is a complaint, a request or the student's own question."""
     q = (query or "").strip()
@@ -172,6 +187,18 @@ _MISHEARD_RULE = """\
 - MISHEARD WORDS (speech-to-text): if a word doesn't fit but a chapter word sounds similar \
 ("terrorists" → territories, "density" → dynasty, "stats" → states), answer the intended word and say \
 once "I think you meant ...". Never use it to rephrase a clear sentence."""
+
+
+_EXPERIMENT_RE = re.compile(
+    r"\b(?:experiment|lab|practical|hands[\s-]?on|demonstrat\w*|activity\s+(?:for|on|to|from)|"
+    r"(?:show|do|try)\s+(?:me\s+)?(?:an?\s+)?activity)\b",
+    re.I,
+)
+
+
+def asks_for_experiment(query: str) -> bool:
+    """'Can you show me an experiment or lab for this chapter?'"""
+    return bool(_EXPERIMENT_RE.search(query or ""))
 
 
 def build_turn_rules(
@@ -211,6 +238,22 @@ def build_turn_rules(
             "fact, say so honestly in one line and restate the fact as general knowledge. Never invent page numbers."
         )
     points = [p for p in (explained_points or []) if p.strip()][-12:]
+    if is_topic_wrap(query) and not voice:
+        # Phase 4 #22: close a topic with a recap and practice, not just "great!". Chat only — in a
+        # voice call "got it" is an acknowledgement and a spoken quiz there would interrupt the flow.
+        covered = "; ".join(points[-4:]) if points else "the ideas covered in this conversation"
+        lines.append(
+            f"- TOPIC RECAP: the student says they've got this topic. Recap the 2–3 key ideas ({covered}) "
+            "in a few short lines, then write 2–3 numbered practice questions (1., 2., 3.) of rising "
+            "difficulty, without answers. The student's replies will be checked."
+        )
+    if asks_for_experiment(query):
+        lines.append(
+            "- EXPERIMENT REQUEST: give ONE activity or experiment from the CHAPTER CONTEXT (name it, e.g. "
+            "\"Activity 4.3\"): aim, what you need, 3–5 numbered steps, what you observe, and what it shows. "
+            "If the context has no activity, describe one simple safe experiment for the topic just taught "
+            "and say it is not from the book. Do NOT summarise the chapter or list its topics."
+        )
     if wants_new_content(query):
         known = "; ".join(points) if points else "the ideas already discussed in this conversation"
         lines.append(

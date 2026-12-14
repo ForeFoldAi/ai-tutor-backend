@@ -93,6 +93,8 @@ async def _call_mistral_async(
     max_tokens: int | None = None,
     feature: str = "chat",
     empty_fallback: str = ANSWER_NOT_IN_CHAPTER,
+    temperature: float | None = None,
+    mode: str | None = None,
 ) -> str:
     """Non-blocking OpenAI-compatible chat completion (legacy name kept).
 
@@ -103,7 +105,12 @@ async def _call_mistral_async(
     for attempt in range(1, attempts + 1):
         try:
             text = await llm_client.complete(
-                fit_prompt_budget(messages), feature=feature, max_tokens=max_tokens, empty_fallback=""
+                fit_prompt_budget(messages),
+                feature=feature,
+                max_tokens=max_tokens,
+                empty_fallback="",
+                temperature=temperature,
+                mode=mode,
             )
         except FileNotFoundError:
             raise
@@ -130,6 +137,7 @@ async def _stream_mistral_async(
     max_tokens: int | None = None,
     feature: str = "chat",
     temperature: float | None = None,
+    mode: str | None = None,
 ) -> AsyncIterator[str]:
     """Yield tokens from OpenAI-compatible SSE stream (legacy name kept).
 
@@ -143,7 +151,11 @@ async def _stream_mistral_async(
         produced = False
         try:
             async for token in llm_client.stream(
-                fit_prompt_budget(messages), feature=feature, max_tokens=max_tokens, temperature=temperature
+                fit_prompt_budget(messages),
+                feature=feature,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                mode=mode,
             ):
                 if token:
                     produced = True

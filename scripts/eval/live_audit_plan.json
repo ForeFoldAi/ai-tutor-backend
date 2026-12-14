@@ -1,0 +1,130 @@
+[
+ {
+  "collection": "CBSE_CLASS_5_Mathematics",
+  "chapter_id": "886",
+  "class_level": "CLASS_5",
+  "board": "CBSE",
+  "subject": "Mathematics",
+  "chapter": "Chapter 1: We the Travellers — I",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "ok, next",
+   "How do we read and write a big number like 1,00,000 in words?",
+   "A train travels 1,250 km in 5 days, going the same distance every day. How far does it go in one day?",
+   "I got 350 km for one day. Is that right?",
+   "I still don't understand. Can you explain it again?",
+   "Which topics of this chapter are still left for me to learn?",
+   "__RESUME__"
+  ]
+ },
+ {
+  "collection": "CBSE_CLASS_10_Science",
+  "chapter_id": "642",
+  "class_level": "CLASS_10",
+  "board": "CBSE",
+  "subject": "Science",
+  "chapter": "Chapter 4 Carbon and its Compounds",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "ok, next",
+   "What is a covalent bond? Why does carbon form covalent bonds?",
+   "Can you show me an experiment or lab for this chapter?",
+   "Carbon forms ionic bonds because it easily loses 4 electrons, right?",
+   "I still don't understand. Can you explain it again?",
+   "Which topics of this chapter are still left for me to learn?",
+   "__RESUME__"
+  ]
+ },
+ {
+  "collection": "CBSE_CLASS_6_Social",
+  "chapter_id": "860",
+  "class_level": "CLASS_6",
+  "board": "CBSE",
+  "subject": "Social",
+  "chapter": "1. Locating Places on the Earth",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "ok, next",
+   "What are latitudes and longitudes?",
+   "Show me the figure of the globe with latitudes and longitudes.",
+   "The Prime Meridian passes through India, right?",
+   "I still don't understand. Can you explain it again?",
+   "Which topics of this chapter are still left for me to learn?",
+   "__RESUME__"
+  ]
+ },
+ {
+  "collection": "CBSE_CLASS_10_English_-_Reader",
+  "chapter_id": "683",
+  "class_level": "CLASS_10",
+  "board": "CBSE",
+  "subject": "English - Reader",
+  "chapter": "9. The Book That Saved the Earth",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "ok, next",
+   "Why did the Martians think the book Mother Goose was dangerous?",
+   "Show me a picture from this lesson.",
+   "Think-Tank was the hero who saved the Earth, right?",
+   "I still don't understand. Can you explain it again?",
+   "Which topics of this chapter are still left for me to learn?",
+   "__RESUME__"
+  ]
+ },
+ {
+  "collection": "STATE_BOARD_CLASS_6_Mathematics",
+  "chapter_id": "137",
+  "class_level": "CLASS_6",
+  "board": "STATE_BOARD",
+  "subject": "Mathematics",
+  "chapter": "Chapter 13: Practical Geometry",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "How do I construct the perpendicular bisector of a line segment?",
+   "Show me the figure for constructing an angle of 60 degrees.",
+   "To bisect an angle, I can draw the arcs with any different radius each time, right?"
+  ]
+ },
+ {
+  "collection": "STATE_BOARD_CLASS_6_General_Science",
+  "chapter_id": "148",
+  "class_level": "CLASS_6",
+  "board": "STATE_BOARD",
+  "subject": "General Science",
+  "chapter": "Chapter 10: Changes around us",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "What is the difference between reversible and irreversible changes?",
+   "Can you show me an experiment for this?",
+   "Melting of ice is an irreversible change, right?"
+  ]
+ },
+ {
+  "collection": "STATE_BOARD_CLASS_9_Social",
+  "chapter_id": "477",
+  "class_level": "CLASS_9",
+  "board": "STATE_BOARD",
+  "subject": "Social",
+  "chapter": "Chapter 11: The Government Budget and Taxation",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "What is the difference between direct and indirect taxes?",
+   "If my income is 5,00,000 rupees and the tax rate is 12%, how much tax do I pay?",
+   "GST is a direct tax, right?"
+  ]
+ },
+ {
+  "collection": "STATE_BOARD_CLASS_8_ENGLISH",
+  "chapter_id": "331",
+  "class_level": "CLASS_8",
+  "board": "STATE_BOARD",
+  "subject": "ENGLISH",
+  "chapter": "Chapter 7.C: Reading C. I Can Take Care of Myself",
+  "turns": [
+   "Let's start this chapter. Teach me from the beginning.",
+   "What is the main message of 'I Can Take Care of Myself'?",
+   "Show me a picture from this lesson.",
+   "The lesson says girls should always depend on others for their safety, right?"
+  ]
+ }
+]

@@ -23,6 +23,7 @@ from app.config import (
 )
 from app.services.voice_stt_postprocess import (
     is_meaningful_voice_transcript,
+    is_numeric_answer,
     postprocess_voice_transcript,
     transcript_likely_echo,
 )
@@ -230,7 +231,7 @@ def _transcribe_sync(
             if not text:
                 continue
             prob = getattr(seg, "avg_logprob", None)
-            if prob is not None and prob < -1.35:
+            if prob is not None and prob < -1.35 and not is_numeric_answer(text):
                 continue
             kept.append(text)
             if prob is not None:

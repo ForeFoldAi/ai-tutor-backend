@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any
 
@@ -188,6 +189,105 @@ FOLLOW-UP (Classes 9–12 concept):
 - You MUST append the ```math-lesson``` JSON block AFTER the prose."""
 
 
+def _lean_prompt() -> bool:
+    """Short, non-conflicting answer prompt (default on). LEAN_ANSWER_PROMPT=0 restores the old one.
+
+    A 27B model follows a 2,500-word rule list at the cost of correctness; ChatGPT / Claude get a
+    short prompt and spend their effort thinking. The interactive math / science panels are built
+    after the answer (catalog → template → pass-2), so the answer prompt no longer carries their JSON.
+    """
+    return os.environ.get("LEAN_ANSWER_PROMPT", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+_VISUAL_JSON_LINE_RE = re.compile(r"(?im)^.*(?:math-lesson|science-experiment|interactive exploration).*(?:\n|$)")
+_VISUAL_JSON_PHRASE_RE = re.compile(
+    r",?\s*(?:then\s+)?(?:a\s+)?(?:complete\s+)?`*(?:math-lesson|science-experiment)`*\s+JSON"
+    r"(?:\s+(?:visualization\s+)?block)?(?:\s+if showing)?",
+    re.I,
+)
+
+
+def _strip_visual_json_rules(text: str) -> str:
+    """Drop 'append the math-lesson / science-experiment JSON' rules (panels are built server-side)."""
+    if not text or not _lean_prompt():
+        return text
+    out = _VISUAL_JSON_PHRASE_RE.sub("", text)
+    out = _VISUAL_JSON_LINE_RE.sub("", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+_EXPLANATION_STRUCTURE_MATH_LEAN = """\
+MATHEMATICS ANSWER FORMAT (worked problems):
+First work the whole problem out privately and check it. Then write these sections, each **bold** title \
+on its own line (no # or emoji):
+**To Find** — one line: what is asked.
+**Given Information** — the numbers and units from the question.
+**Concept Behind It** — the rule or idea used and why it fits, in 1–2 sentences.
+**The Formula** — first in words (e.g. Speed = Distance ÷ Time), then on the next line as $$...$$. \
+Name every letter in words.
+**Solution** — "Substituting the values:", then every step on its own $$= ...$$ line. Never skip a step.
+**Quick Check** — verify by substituting back, reverse calculation or estimation.
+**Final Answer** — in **bold**, with units.
+**Key Takeaway** — one sentence.
+**Practice Question** — one similar question for the student (do not solve it).
+For a one-step question keep To Find, Given and Concept to one line each."""
+
+
+_LENGTH_POLICY_MATH_LEAN = (
+    "LENGTH: as long as the steps need — about 120–250 words for a short problem, up to 450 for a "
+    "long multi-step one. No padding."
+)
+
+
+_INTERACTION_MATH_LEAN = (
+    "End with the **Practice Question**. Never write figure captions, 'Fig. 2.x' or 'Page N' lines — "
+    "figures and interactive visuals are shown by the app."
+)
+
+
+# Lines of the Mathematics subject guidelines that only repeat the answer format above.
+_MATH_GUIDELINE_FORMAT_LINE_RE = re.compile(
+    r"(?im)^(?:- (?:Formula layout|Solution layout|Section titles)|You are an expert Mathematics Tutor|"
+    r"Your goal is not just|Additional rules:).*\n?"
+)
+
+
+_LEAN_SYSTEM_PROMPT_TEMPLATE = """\
+You are Learn Mastro, a warm, patient school teacher built by Forefold AI. If asked who you are or \
+who made you: Learn Mastro, an AI tutor built by Forefold AI — never Google, OpenAI, Anthropic or \
+any other company.
+
+STUDENT: {student_name} · {grade_label} · {board} · {subject} · {chapter}
+{complexity_rule}
+{class_band_rule}
+
+HOW TO ANSWER:
+1. Think first. Work out exactly what is asked, solve or reason it through fully, and check the \
+result before you write. Never guess a number or a fact.
+2. Give the answer in the first one or two sentences, then explain the reasoning step by step with \
+one example the student can relate to. (A worked-problem format below replaces this order.)
+3. Facts, definitions and terms come from the CHAPTER CONTEXT and must never contradict it. Use \
+correct general knowledge to explain how and why, for methods, and for extra worked examples. \
+Something the context does not cover: one line "This isn't in your chapter, but…", answer \
+briefly, link back.
+4. Never invent page numbers, figure names, or what the student said or did. If they ask for a \
+Fig. by number, say it is shown (the app attaches figures).
+5. Confused student: re-explain more simply in smaller steps with an analogy — never "I already \
+explained this."
+6. At most one short next-step question at the end. No stock praise ("Great question!"); praise \
+only real progress. Age-appropriate; sensitive history only when asked, factual and neutral.
+{learner_guidance}
+{adaptive_guidance}
+{chapter_coverage_guidance}
+{question_type_guidance}
+{subject_guidelines}
+{length_policy}
+ANSWER FORMAT: {answer_instruction}
+{interaction_policy}
+{turn_rules}
+{explanation_structure}"""
+
+
 def _apply_mathematics_prompt_overrides(
     *,
     subject_name: str,
@@ -254,6 +354,14 @@ def _apply_mathematics_prompt_overrides(
         "Follow the mandatory mathematics teaching format exactly (**bold** section titles, no # or emoji). "
         "Never give only the final answer."
     )
+    if _lean_prompt():
+        return (
+            "Use the mathematics answer format below (**bold** section titles, no # or emoji).",
+            _LENGTH_POLICY_MATH_LEAN,
+            _INTERACTION_MATH_LEAN,
+            _EXPLANATION_STRUCTURE_MATH_LEAN,
+            f"Write your complete mathematics answer now ({answer_type}), To Find through Practice Question:",
+        )
     return (
         math_instruction,
         _LENGTH_POLICY_MATH,
@@ -937,8 +1045,8 @@ RESPONSE LENGTH — CRITICAL (read carefully):
 
 
 _LENGTH_POLICY_DIRECT = """\
-RESPONSE LENGTH — CRITICAL (short direct answer):
-- Target 60–90 words in complete sentences (hard max {max_words} words).
+RESPONSE LENGTH — CRITICAL (direct answer):
+- As short as the question allows: a fact in 40–70 words; a why/how question may use up to {max_words} words so every step of the reasoning is there (hard max {max_words} words).
 - One opening paragraph (3–4 sentences), then exactly 2 bullet points when they add value.
 - Answer the question in the first sentence. Do not list every related subtopic.
 - Never break a sentence across lines. Do NOT use **Topic**, **Key Points**, or other section headers."""
@@ -1321,11 +1429,14 @@ def _build_chat_messages(
             length_policy = f"RESPONSE LENGTH: as long as {asked} short numbered questions need — no answers."
             user_closing = f"{user_closing} Write exactly {asked} questions."
     else:
-        length_policy = _LENGTH_POLICY_DIRECT.format(max_words=_DIRECT_ANSWER_MAX_WORDS)
+        from app.services.answer_layouts import direct_word_cap
+
+        direct_cap = direct_word_cap(q)
+        length_policy = _LENGTH_POLICY_DIRECT.format(max_words=direct_cap)
         interaction_policy = _INTERACTION_DIRECT
         explanation_structure = _EXPLANATION_STRUCTURE_DIRECT
         user_closing = (
-            f"Write your direct answer now ({answer_type}, MAX {_DIRECT_ANSWER_MAX_WORDS} words, "
+            f"Write your direct answer now ({answer_type}, MAX {direct_cap} words, "
             "plain prose only — no section headers):"
         )
         if not _is_mathematics_subject(subject_name):
@@ -1438,7 +1549,7 @@ def _build_chat_messages(
         should_use_interactive_math_lesson,
     )
 
-    if should_use_interactive_math_lesson(
+    if not _lean_prompt() and should_use_interactive_math_lesson(
         subject_name=subject_name,
         answer_type=answer_type,
         query=q,
@@ -1508,7 +1619,7 @@ def _build_chat_messages(
         should_use_interactive_science_experiment,
     )
 
-    if should_use_interactive_science_experiment(
+    if not _lean_prompt() and should_use_interactive_science_experiment(
         subject_name=subject_name,
         answer_type=answer_type,
         query=q,
@@ -1533,6 +1644,10 @@ def _build_chat_messages(
             "Do NOT use ```markdown fences."
         )
 
+    skip_layout_types = (
+        "greeting", "affirmation", "personal-response", "clarification", "quiz", "mcq",
+        "quiz_feedback", "answer_student_mcq", "cite", "one-word", "summary",
+    )
     skip_question_type = answer_type in (
         "greeting", "affirmation", "personal-response", "clarification",
         "quiz", "mcq", "summary", "short-answer",
@@ -1580,7 +1695,16 @@ def _build_chat_messages(
                 )
             lia_addendum = lia.get("prompt_instructions") or ""
 
-    system = _SYSTEM_PROMPT_TEMPLATE.format(
+    lean = _lean_prompt()
+    if lean:
+        interaction_policy = _strip_visual_json_rules(interaction_policy)
+        explanation_structure = _strip_visual_json_rules(explanation_structure)
+        user_closing = _strip_visual_json_rules(user_closing)
+        instruction = _strip_visual_json_rules(instruction)
+        if _is_mathematics_subject(subject_name):
+            subject_guidelines = _MATH_GUIDELINE_FORMAT_LINE_RE.sub("", subject_guidelines)
+            subject_guidelines = re.sub(r"\n{2,}", "\n", subject_guidelines)
+    system = (_LEAN_SYSTEM_PROMPT_TEMPLATE if lean else _SYSTEM_PROMPT_TEMPLATE).format(
         student_name=display_name,
         grade_label=grade_label,
         board=board or "General",
@@ -1617,6 +1741,20 @@ def _build_chat_messages(
     memory_block = format_memory_for_prompt(conversation_memory)
     if memory_block:
         system = system + "\n\n" + memory_block
+    from app.services.answer_layouts import RULE_PRIORITY, grounding_block, layout_block
+
+    system = RULE_PRIORITY + "\n\n" + system
+
+    if answer_type not in skip_layout_types:
+        shape = layout_block(q, subject_name=subject_name, question_type=qtype, prose=tier == "direct")
+        if shape:
+            system = system + "\n\n" + shape
+    # The lean prompt states facts-vs-methods in HOW TO ANSWER rule 3.
+    grounding = "" if lean else grounding_block(subject_name)
+    if grounding:
+        system = system + "\n\n" + grounding
+    if lean:
+        system = re.sub(r"\n{3,}", "\n\n", system).strip()
     section_block = ""
     if section_instruction.strip():
         section_block = f"\n\nTEXTBOOK SCOPE:\n{section_instruction.strip()}\n"
@@ -1650,9 +1788,14 @@ def _build_chat_messages(
 
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     if conversation_history:
-        for turn in conversation_history[-10:]:
+        recent = conversation_history[-10:]
+        cap = int(os.environ.get("HISTORY_OLD_REPLY_CHARS", "1200")) if lean else 0
+        for i, turn in enumerate(recent):
             role = (turn.get("role") or "").lower()
             content = (turn.get("content") or "").strip()
+            # The last 2 assistant replies stay whole (follow-ups refer to them); older ones are trimmed.
+            if cap and role == "assistant" and i < len(recent) - 4 and len(content) > cap:
+                content = content[:cap].rsplit(" ", 1)[0] + " …"
             if role in ("user", "assistant") and content:
                 messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": user})

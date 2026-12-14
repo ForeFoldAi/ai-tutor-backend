@@ -449,6 +449,8 @@ class TtsPcmRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     voice: str | None = None
     gender: str | None = None
+    # Percent change in speaking rate: -15 when the student says "slower" (Phase 3 #17).
+    rate_offset: int = Field(default=0, ge=-50, le=50)
 
 
 def _mp3_to_pcm16(mp3: bytes, rate: int = 16000) -> bytes:
@@ -494,7 +496,7 @@ async def voice_tts_pcm(
     # sentence chunks that can still carry **bold**, list markers or LaTeX.
     spoken = sanitize_for_tts(req.text) or req.text
     try:
-        mp3 = await edge.synthesize_mp3(spoken, voice=voice)
+        mp3 = await edge.synthesize_mp3(spoken, voice=voice, rate_offset=req.rate_offset)
     except Exception:
         logger.exception("edge tts synthesis failed")
         raise HTTPException(status_code=502, detail="tts_failed")

@@ -65,7 +65,9 @@ _NOISE_TOPIC_RE = re.compile(
     r"no warning|warning\b|watch\b|"
     r"including\b|such as\b|"
     # End-matter / non-teaching headings that must never appear in a student TOC
-    r"exercises?|questions?|activities?|projects?|summary|keypoints?|"
+    r"exercises?|questions?|activities\b|activity\s*[\d.\-]*\s*$|projects?|summary|keypoints?|"
+    # Bare figure / table labels and the State Board page header are not topics.
+    r"(?:figure|fig\.?|table)\s*[\d.]*\s*$|government'?s\s+gift|scert\b|"
     r"what\s+you\s+have\s+learnt|extend|group\s+discussion|index|contents?|"
     r"multiple\s+choice|fill\s+in|match\s+the|true\s+or\s+false|"
     r"a\s+note\s+on|legend)\b",
@@ -355,7 +357,7 @@ def clear_topics_cache() -> None:
     _TOPICS_CACHE.clear()
 
 
-def _contiguous_sections(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _contiguous_sections(rows: list[dict[str, Any]], bridge: set[int] | None = None) -> list[dict[str, Any]]:
     """Keep the run of main sections 1.1, 1.2, 1.3 …; drop stray far numbers.
 
     Figure captions (9.7, 9.16) parse like sections. A real section follows the previous one
@@ -370,8 +372,12 @@ def _contiguous_sections(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ordered = sorted(rows, key=minor)
     kept: list[dict[str, Any]] = []
     last = 0
+    seen = set(bridge or ())
     for r in ordered:
         m = minor(r)
+        # Numbers printed between (as a subsection or a filtered heading) close the gap.
+        while last + 1 in seen and last + 1 < m:
+            last += 1
         if m - last <= 2:
             kept.append(r)
             last = m
@@ -379,6 +385,118 @@ def _contiguous_sections(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _build_chapter_topics(
+    *,
+    chapter_id: int,
+    board: str = "",
+    class_level: str = "",
+    subject_name: str = "",
+    chapter_name: str = "",
+) -> list[dict[str, Any]]:
+    rows = _build_chapter_topics_raw(
+        chapter_id=chapter_id, board=board, class_level=class_level,
+        subject_name=subject_name, chapter_name=chapter_name,
+    )
+    chapter = dict(
+        chapter_id=chapter_id, board=board, class_level=class_level,
+        subject_name=subject_name, chapter_name=chapter_name,
+    )
+    return _repair_topic_titles(_drop_caption_topics(rows, **chapter), **chapter)
+
+
+_CAPTION_TITLE_RE = re.compile(
+    r"(?:fig(?:ure)?\.?|table)\s*\d+(?:\.\d+)*\s+(?:(?:fig(?:ure)?\.?|table)\s*\d+(?:\.\d+)*\s+)*"
+    r"([A-Z][^\n.]{2,70})",
+    re.I,
+)
+
+
+def _drop_caption_topics(rows: list[dict[str, Any]], **chapter: Any) -> list[dict[str, Any]]:
+    """'Structure of ethene' printed as 'Figure 4.7 Structure of ethene' is a caption, not a topic.
+
+    A title counts as a caption only when it never appears in the text except after Figure/Table N.
+    """
+    try:
+        text = "\n".join(getattr(d, "page_content", "") or "" for d in _load_chapter_chunks(**chapter))
+    except Exception:
+        return rows
+    if not text:
+        return rows
+    caption_text = " ".join(m.group(1) for m in _CAPTION_TITLE_RE.finditer(text))
+    if not caption_text:
+        return rows
+    squash = lambda x: re.sub(r"[^a-z0-9]", "", (x or "").lower())  # noqa: E731
+    flat, cap = squash(text), squash(caption_text)
+
+    def is_caption(title: str) -> bool:
+        k = squash(re.sub(r"^\d+(?:\.\d+)+\s+", "", title or ""))
+        return len(k) >= 6 and k in cap and flat.count(k) <= cap.count(k)
+
+    out = []
+    for r in rows:
+        if is_caption(r.get("title") or ""):
+            continue
+        if r.get("subtopics"):
+            r = {**r, "subtopics": [x for x in r["subtopics"] if not is_caption(x.get("title") or "")]}
+        out.append(r)
+    return out if out else rows
+
+
+def _repair_topic_titles(rows: list[dict[str, Any]], **chapter: Any) -> list[dict[str, Any]]:
+    """Heading lines wrapped in the PDF reach the list cut off ("How did the headmen of").
+
+    Only the shown title is completed: the key stays, so saved progress still matches.
+    """
+    from app.services.chapter_outline import _DANGLING_END_RE, repair_outline_titles
+
+    titles = [r.get("title") or "" for r in rows]
+    titles += [x.get("title") or "" for r in rows for x in r.get("subtopics") or []]
+    if not any(_DANGLING_END_RE.search(t.strip()) for t in titles):
+        return rows
+    try:
+        chunks = _load_chapter_chunks(**chapter)
+        fixed = (repair_outline_titles({"topics": rows}, chunks) or {}).get("topics") or rows
+    except Exception:
+        logger.debug("topic title repair failed", exc_info=True)
+        return rows
+    out = []
+    for old, new in zip(rows, fixed):
+        row = dict(old)
+        row["title"] = new.get("title") or old.get("title")
+        if old.get("subtopics"):
+            row["subtopics"] = [
+                {**so, "title": sn.get("title") or so.get("title")}
+                for so, sn in zip(old["subtopics"], new.get("subtopics") or old["subtopics"])
+            ]
+        out.append(row)
+    return out
+
+
+_CAPTION_LINE_RE = re.compile(r"^\s*(?:#+\s*)?(?:fig(?:ure)?\.?|table|activity|act\.)\s*\d", re.I)
+_SECTION_END_HEADING_RE = re.compile(
+    r"^(?:project\s+work|projects?|exercises?|summary|key\s*words|keypoints?|what\s+you\s+have\s+learnt)\b", re.I
+)
+_BARE_SECTION_NO_RE = re.compile(r"^\s*(\d+(?:\.\d+)+)\.?\s*$")
+_SECTION_NO_DOT_RE = re.compile(r"^(\s*\d+(?:\.\d+)+)\.\s+(?=[A-Za-z])")
+
+
+def _joined_number_lines(text: str) -> list[str]:
+    """State Board PDFs print '11.2' on one line and 'Expenditures by the Government' on the
+    next, or '11.3.1. Direct Taxes' with a dot: give the heading parser '11.2 Expenditures…'."""
+    lines = [x for x in text.splitlines() if x.strip()]
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        m = _BARE_SECTION_NO_RE.match(lines[i])
+        if m and i + 1 < len(lines) and lines[i + 1].strip()[:1].isupper():
+            out.append(f"{m.group(1)} {lines[i + 1].strip()}")
+            i += 2
+            continue
+        out.append(_SECTION_NO_DOT_RE.sub(r"\1 ", lines[i]))
+        i += 1
+    return out
+
+
+def _build_chapter_topics_raw(
     *,
     chapter_id: int,
     board: str = "",
@@ -401,9 +519,12 @@ def _build_chapter_topics(
     headings = list(extract_headings_from_chunks(chunks))
     # Full-text scan: metadata alone often only has exercises / deep subsections.
     for doc in chunks:
-        for raw in (getattr(doc, "page_content", "") or "").splitlines():
+        for raw in _joined_number_lines(getattr(doc, "page_content", "") or ""):
             line = normalize_heading_line(raw)
             if not line or len(line) > 160:
+                continue
+            # "Figure 4.7 … Structure of ethene" is a caption, not section 4.7.
+            if _CAPTION_LINE_RE.match(raw):
                 continue
             parsed = parse_heading_line(line)
             if not parsed:
@@ -461,7 +582,19 @@ def _build_chapter_topics(
 
     out = _collect(main, limit=40)
     if len(out) >= 2:
-        out = _contiguous_sections(out)
+        # 11.4 printed only as 11.4.1, 11.5 "Project work" filtered: those numbers still exist,
+        # so 11.6 after 11.3 is a real section, not a figure number (State Board Budget chapter).
+        bridge: set[int] = set()
+        for h in numbered:
+            parts = _num(h).split(".")
+            if len(parts) < 2 or not parts[1].isdigit() or len(parts[1]) > 2:
+                continue
+            # Not plain "9.7 …" lines: figure captions look the same and must stay filtered.
+            title = re.sub(r"^\d+(?:\.\d+)+\s+", "", normalize_heading_line(getattr(h, "title", "") or ""))
+            # Activities and figures share these numbers, so only real sections bridge.
+            if len(parts) >= 3 or _SECTION_END_HEADING_RE.match(title):
+                bridge.add(int(parts[1]))
+        out = _contiguous_sections(out, bridge=bridge)
 
     # Subsections (9.2.1) belong under their section as subtopics.
     parent_nums = {r["section_number"] for r in out if r.get("section_number")}
