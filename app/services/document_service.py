@@ -178,6 +178,9 @@ def process_document(
     splitter = _get_splitter()
     chunks = splitter.split_documents(raw_docs)
     _enrich_metadata(chunks, source, extra_metadata)
+    for i, c in enumerate(chunks):
+        # Reading order, so the tutor can add the passage before / after a search hit.
+        c.metadata["chunk_seq"] = i
     from app.services.section_heading import enrich_chunks_with_section_metadata
 
     enrich_chunks_with_section_metadata(chunks)

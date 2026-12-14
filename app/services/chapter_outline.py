@@ -29,7 +29,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-OUTLINE_VERSION = 2
+# v3: wrapped-sentence lines dropped, skeleton spread over the whole chapter (State Board).
+OUTLINE_VERSION = 3
 _CACHE_PREFIX = "_outlines"
 _MAX_SKELETON_LINES = 260
 _MAX_SKELETON_CHARS = 9000
@@ -42,6 +43,16 @@ _locks_guard = threading.Lock()
 
 _MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s*")
 _SENTENCE_END_RE = re.compile(r"[.,;:]\s*$")
+# A printed line cut mid-sentence ("Priya wanted to write an article about"): State Board
+# PDFs keep every printed line, and these filled the skeleton before the real headings.
+_WRAPPED_END_RE = re.compile(
+    r"(?:\b(?:a|an|the|of|to|in|on|at|by|for|from|with|and|or|but|that|which|who|is|are|was|were|"
+    r"be|been|has|have|had|will|can|could|may|might|should|would|it|its|their|this|these|those|"
+    r"about|into|than|then|as|if|when|while|because|so|not|very|some|any|her|his|our|your|"
+    r"we|you|they|he|she|do|does|did|what|how|why|where|there)|[-/,(])$",
+    re.I,
+)
+_ACTIVITY_TITLE_RE = re.compile(r"^act(?:i)?vity\s*[-\u2013:]?\s*\d+\s*[:.\-\u2013]\s*\S", re.I)
 _PAGE_FURNITURE_RE = re.compile(
     r"^(?:reprint\s+\d{4}|page\s*\d+|\d{1,3}|www\.|https?://|©)", re.I
 )
@@ -91,9 +102,11 @@ def _candidate_lines(chunks: list[Any]) -> list[tuple[int, str]]:
     raw: list[tuple[int, str, bool]] = []
     for doc in sorted(chunks, key=_page):
         page = _page(doc)
-        for line in (getattr(doc, "page_content", "") or "").splitlines():
+        doc_lines = [x for x in (getattr(doc, "page_content", "") or "").splitlines() if x.strip()]
+        for idx, line in enumerate(doc_lines):
             is_md = bool(_MD_HEADING_RE.match(line))
             text = _collapse_repeats(_norm(_MD_HEADING_RE.sub("", line)))
+            nxt = _norm(doc_lines[idx + 1]) if idx + 1 < len(doc_lines) else ""
             if not text or len(text) < 3 or len(text) > 90:
                 continue
             if _PAGE_FURNITURE_RE.match(text):
@@ -108,6 +121,16 @@ def _candidate_lines(chunks: list[Any]) -> list[tuple[int, str]]:
                 if _SENTENCE_END_RE.search(text) and len(words) > 6:
                     continue
                 if not (text[0].isupper() or text[0].isdigit()):
+                    continue
+                # The next printed line goes on in lowercase: this line is cut mid-sentence.
+                # A short heading wrapped onto a short line is joined; body text is dropped.
+                if nxt[:1].islower():
+                    joined = f"{text} {nxt}"
+                    if len(nxt.split()) <= 6 and len(joined.split()) <= 12 and not re.search(r"[.,;:]", nxt):
+                        text = joined  # "Activity-3: Comparing duration" + "of day and night"
+                    elif not _ACTIVITY_TITLE_RE.match(text):
+                        continue
+                elif _WRAPPED_END_RE.search(text) and not _ACTIVITY_TITLE_RE.match(text):
                     continue
             raw.append((page, text, is_md))
 
@@ -135,15 +158,25 @@ def build_skeleton(chunks: list[Any]) -> tuple[str, list[tuple[int, str]]]:
         # Keep the shortest (most title-like) lines, in book order.
         keep = sorted(range(len(lines)), key=lambda i: len(lines[i][1].split()))[:_MAX_SKELETON_LINES]
         lines = [lines[i] for i in sorted(keep)]
-    rendered: list[str] = []
-    size = 0
-    for page, text in lines:
-        row = f"p{page}: {text}"
-        if size + len(row) + 1 > _MAX_SKELETON_CHARS:
+    rows = [f"p{page}: {text}" for page, text in lines]
+    # Over budget: drop the longest (least heading-like) lines, never the chapter's last pages.
+    # Cutting the tail left the model only the first pages, so it returned the chapter title alone.
+    total = sum(len(r) + 1 for r in rows)
+    keep = set(range(len(rows)))
+    per_page: dict[int, int] = defaultdict(int)
+    for page, _ in lines:
+        per_page[page] += 1
+    for i in sorted(range(len(rows)), key=lambda i: (-len(lines[i][1]), -per_page[lines[i][0]], i)):
+        if total <= _MAX_SKELETON_CHARS:
             break
-        rendered.append(row)
-        size += len(row) + 1
-    return "\n".join(rendered), lines
+        page = lines[i][0]
+        # Every page keeps its shortest line; activity titles always stay.
+        if per_page[page] <= 1 or _ACTIVITY_TITLE_RE.match(lines[i][1]):
+            continue
+        keep.discard(i)
+        per_page[page] -= 1
+        total -= len(rows[i]) + 1
+    return "\n".join(r for i, r in enumerate(rows) if i in keep), lines
 
 
 _SYSTEM = """You find the LESSON STRUCTURE of one school textbook chapter.
@@ -155,7 +188,9 @@ Rules:
 - topics = what a student must learn, in book order: the readings (stories, poems, plays, letters, speeches) in language books; the main concept sections in other subjects.
 - A poem, play or second story printed after the main reading is its own topic — include it.
 - But a short piece inside an activity section (right after "Let us explore / write / speak / listen", "Read and enjoy") is an extra, not a topic.
-- 1 to 10 topics. Prefer fewer, real topics over many fragments.
+- 1 to 10 topics. Prefer fewer, real topics over many fragments. A chapter of 5+ pages with section headings usually has 3-8 topics: return only the chapter title just for a single reading.
+- A label such as "A Reading", "Reading B" or "C. Reading" is not a title: use the title of the piece printed after it.
+- A science / social chapter with no section headings is built around its activities: then use the activity titles as topics (e.g. "Activity-1: Comparing milk and curd"), in book order.
 - Copy every title exactly from a candidate line (you may only fix broken spacing, e.g. "Witthat" -> "Wit that"). Never invent or rephrase.
 - If the chapter's main reading is clearly the CHAPTER title itself but its title line is missing (printed as a picture), you may use the CHAPTER title (without its number) as the first topic, with the first page.
 - EXCLUDE: activity prompts (Let us read / discuss / listen / speak / write, Do these, Try this, Think and answer, Before you read, Read and find out), exercises, questions, comprehension, vocabulary, grammar, glossary, keywords, about the author, project work, answers, transcripts, teacher notes, figure/table captions, character lists, speaker names, running headers, the chapter or unit title itself.
@@ -178,6 +213,8 @@ def _llm_pick(skeleton: str, *, chapter_name: str, subject_name: str, class_leve
         feature="outline",
         max_tokens=900,
         timeout=max(20.0, float(INTERACTIVE_PASS2_TIMEOUT_SEC)),
+        # Built once and reused for every student: the same chapter must give the same topics.
+        temperature=0.0,
     )
     text = raw or ""
     m = re.search(r"\{[\s\S]*\}", text)
@@ -323,7 +360,9 @@ def _save_cached(upload_id: int | str, data: dict) -> None:
         logger.warning("[OUTLINE] cache write %s failed: %s", upload_id, exc)
 
 
-_DANGLING_END_RE = re.compile(r"\b(?:of|in|and|the|for|to|with|from|on|by|a|an|its|their|our|—|-)\s*$", re.I)
+_DANGLING_END_RE = re.compile(
+    r"(?:\b(?:of|in|and|the|for|to|with|from|on|by|a|an|its|their|our|—|-)|\w['\u2019]s)\s*$", re.I
+)
 
 
 def _repair_title(title: str, raw_lines: list[str]) -> str:
@@ -338,13 +377,19 @@ def _repair_title(title: str, raw_lines: list[str]) -> str:
     for i, line in enumerate(raw_lines):
         if _squash(line) != key and not _squash(line).endswith(key):
             continue
+        # Up to two more short lines ("How did the headmen of" / "some clans become small" / "kings?").
+        joined = t
         for nxt in raw_lines[i + 1:i + 3]:
             nxt = _norm(nxt)
-            if not nxt:
-                continue
-            if len(nxt.split()) <= 6 and not _SENTENCE_END_RE.search(nxt):
-                return f"{t} {nxt}".strip()
-            break
+            if not nxt or len(nxt.split()) > 6 or _SENTENCE_END_RE.search(nxt):
+                break
+            if joined != t and not nxt[:1].islower():
+                break  # a new line, not the rest of this heading
+            joined = f"{joined} {nxt}".strip()
+            if joined.endswith("?"):
+                return joined
+        if joined != t:
+            return joined
         break
     # No continuation found: drop the dangling word rather than show a cut-off title.
     return _DANGLING_END_RE.sub("", t).strip(" ,—-")

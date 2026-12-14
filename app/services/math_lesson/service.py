@@ -464,6 +464,25 @@ def safe_finalize_math_answer(
     return clean, lesson
 
 
+_OWN_MATH_RE = re.compile(r"\d\s*(?:[-+×x*/÷=^]|of\b)\s*\d|\d\s*%|[a-z]\s*[=+\-]\s*\d", re.I)
+
+
+def _history_for_visual(query: str, history: list[dict[str, str]] | None) -> list[dict[str, str]] | None:
+    """History only for follow-ups with no maths of their own ("show it", "and the angles?")."""
+    if not history:
+        return None
+    from app.services.math_lesson.visual_catalog import match_query_topic_visualization
+    from app.services.math_lesson.visual_matcher import _VAGUE_PRONOUN_RE
+
+    q = (query or "").strip()
+    # Numbers of its own ("sin 30°", "25% of 80") make it a new question, not a follow-up.
+    if re.search(r"\d", q) or _OWN_MATH_RE.search(q) or match_query_topic_visualization(q):
+        return None
+    if _VAGUE_PRONOUN_RE.search(q) or len(q.split()) <= 4:
+        return history
+    return None
+
+
 def finalize_math_answer(
     answer: str,
     query: str,
@@ -487,13 +506,26 @@ def finalize_math_answer(
         return clean, None
 
     text = match_text(clean, query)
+    # Earlier turns may pick the visual only when the STUDENT's words are a vague follow-up
+    # ("show it", "why?"). The matcher judged vagueness on answer + question, so "This is a simple
+    # addition problem" in the answer pulled a quadrilateral lab into "1+2+3+4+5" (2026-12-14).
     catalog = (
         build_fallback_math_lesson(
-            text, class_level, conversation_history=conversation_history
+            text, class_level, conversation_history=_history_for_visual(query, conversation_history)
         )
         if allow_fallback
         else None
     )
+    # Nothing in the question or answer names a topic: the per-class default ("Graphs" for every
+    # Class 8 question, "Fractions" for Class 5) only misleads. Show no fallback panel instead.
+    if catalog is not None:
+        from app.services.math_lesson.visual_catalog import names_math_topic
+        from app.services.math_lesson.visual_matcher import build_visualization_query
+
+        if not names_math_topic(
+            build_visualization_query(text, _history_for_visual(query, conversation_history)), class_level
+        ):
+            catalog = None
     # The answer often ties the topic back to the chapter ("triangles help us understand
     # quadrilaterals"); when the question names its own topic, the question picks the visual.
     query_led = False

@@ -70,3 +70,24 @@ def test_figure_hint_lists_rag_figs():
     block = figure_hint_block_from_docs(docs)
     assert "Fig. 3.4" in block
     assert "cannot see" in block.lower() or "never say you cannot" in block.lower()
+
+
+def test_figure_hint_filters_to_showable_images(monkeypatch):
+    """RAG may mention Fig. 2.16; hint only lists numbers with extractable images."""
+    from app.services.chat_service import images
+
+    monkeypatch.setattr(
+        images,
+        "_db_figures_for_numbers",
+        lambda _ids, nums: [
+            {"figure_number": n} for n in nums if n in {"2.3", "2.12"}
+        ],
+    )
+    docs = [
+        SimpleNamespace(
+            page_content="Compare Figs. 2.3, 2.12, and 2.16 for political boundaries."
+        )
+    ]
+    block = figure_hint_block_from_docs(docs, chapter_ids=["42"])
+    assert "Fig. 2.3" in block and "Fig. 2.12" in block
+    assert "2.16" not in block

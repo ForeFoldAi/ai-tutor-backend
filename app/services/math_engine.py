@@ -701,6 +701,11 @@ def _try_powers_and_roots(query: str, class_band: str) -> MathEngineResult | Non
             quick_check=f"{format_indian(root)}^{power} = {format_indian(check_val)}.",
         )
 
+    # "2^5 × 3^2" or "3^2 + 4" is a bigger expression — the general arithmetic solver owns it.
+    if len(re.findall(r"\^|²|³|squared|cubed", ql)) > 1 or re.search(
+        r"(?:\^\s*\d+|[²³]|squared|cubed)\s*[-+*/×÷]|[-+*/×÷]\s*\d+\s*(?:\^|[²³]|squared|cubed)", ql
+    ):
+        return None
     m = re.search(rf"(?:what\s+is\s+|find\s+|calculate\s+)?{_INDIAN_NUM}\s*(?:cubed|\^3|³)", query, re.I)
     if m and re.search(r"cubed|\^3|³", ql):
         a = int(parse_number(m.group(1)))
@@ -952,11 +957,51 @@ def _try_rate_total(query: str, class_band: str) -> MathEngineResult | None:
     )
 
 
+_POW = r"(\d+)\s*\^\s*\(?\s*(-?\d+)\s*\)?"
+
+
+def _try_exponent_laws(query: str, class_band: str) -> MathEngineResult | None:
+    """a^m × a^n, a^m ÷ a^n, (a^m)^n — Class 8 Exponents and Powers. Same base only."""
+    q = query.replace("×", "*").replace("÷", "/").replace("·", "*")
+    m = re.search(rf"\(\s*{_POW}\s*\)\s*\^\s*(-?\d+)", q)
+    if m:
+        a, p, n = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        exp, rule, line = p * n, "(a^m)^n = a^(m × n)", f"({a}^{{{p}}})^{{{n}}} = {a}^{{{p} \\times {n}}}"
+    else:
+        m = re.search(rf"{_POW}\s*([*/x]|times|divided\s+by)\s*{_POW}", q, re.I)
+        if not m or m.group(1) != m.group(4):
+            return None
+        a, p, op, n = int(m.group(1)), int(m.group(2)), m.group(3).lower(), int(m.group(5))
+        if op in ("*", "x", "times"):
+            exp, rule, line = p + n, "a^m × a^n = a^(m + n)", f"{a}^{{{p}}} \\times {a}^{{{n}}} = {a}^{{{p} + {n}}}"
+        else:
+            exp, rule, line = p - n, "a^m ÷ a^n = a^(m − n)", f"{a}^{{{p}}} \\div {a}^{{{n}}} = {a}^{{{p} - {n}}}"
+    if a == 0 or abs(exp) > 40:
+        return None
+    value = Rational(a) ** exp
+    shown = format_indian(int(value)) if value.q == 1 else f"1/{format_indian(int(1 / value))}"
+    return MathEngineResult(
+        solved=True,
+        kind="exponent_laws",
+        class_band=class_band,
+        to_find=f"Simplify and write as a power of {a}.",
+        given=[f"Base = {a}"],
+        concept="When the base is the same, multiply → add the exponents; divide → subtract; power of a power → multiply.",
+        formula_words=rule,
+        formula_latex=f"$${line}$$",
+        steps=[],
+        solution_latex=[f"$${line} = {a}^{{{exp}}}$$", f"$$= {latex_number(value) if value.q == 1 else shown}$$"],
+        final_answer=f"**{a}^{exp}**",
+        quick_check=f"{a}^{exp} = {shown}.",
+    )
+
+
 _SOLVERS: list[Callable[..., MathEngineResult | None]] = [
     _try_travel_distance_compare,
     _try_word_problem_linear,
     _try_linear_equation,
     _try_statistics,
+    _try_exponent_laws,
     _try_powers_and_roots,
     _try_mensuration,
     _try_triangle_angle,

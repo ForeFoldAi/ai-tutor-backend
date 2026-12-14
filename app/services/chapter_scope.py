@@ -560,8 +560,10 @@ def build_visual_follow_up_guidance() -> str:
         "CHAPTER VISUAL REQUEST\n"
         "The student asked for a textbook diagram or image for the topic you just discussed.\n"
         "- Answer briefly using the chapter; related figures are shown separately in the UI.\n"
-        "- Talk about the picture itself (what it shows and why it matters). Do NOT repeat "
+        "- Say the textbook picture is shown, and explain the idea it illustrates. Do NOT repeat "
         "your previous answer.\n"
+        "- You cannot see the picture: describe people, objects or labels in it only when the "
+        "chapter text itself describes them. Never invent what it shows.\n"
         "- Do NOT treat 'image' or 'diagram' as an out-of-chapter topic.\n"
         "- Do NOT show an a/b/c choice menu."
     )
@@ -1760,7 +1762,9 @@ async def resolve_chapter_awareness_turn(
         if not _image_request_topic_terms(effective_query):
             prior = prior_user_question(conversation_history)
             if prior:
-                effective_query = prior
+                # Keep the topic words for search, but still ask for the picture: with the bare
+                # prior question the model re-answered it word for word (live audit 2026-12-14).
+                effective_query = f"Show and describe the textbook picture for: {prior}"
         return None, effective_query, None, build_visual_follow_up_guidance()
 
     # Conversational identity — not a chapter topic. Don't fuzzy-match "name"→"same".

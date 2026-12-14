@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -167,6 +168,7 @@ from app.config import (
     CONTEXT_CHAR_BUDGET,
     ENABLE_LLM_IMAGE_SELECT,
     IMAGE_RETRIEVAL_TIMEOUT_SEC,
+    LLM_MAX_TOKENS,
     OVERVIEW_CONTEXT_CHAR_BUDGET,
     OVERVIEW_CONTEXT_CHAR_BUDGET_NO_EXCERPTS,
     OVERVIEW_TOPICS_PER_PART,
@@ -182,6 +184,7 @@ from app.services.chat_service.answer_types import (
     _structure_tier,
     _voice_should_use_text_format,
     detect_answer_type,
+    detect_question_type,
 )
 from app.services.vector_service import InMemoryDocVectorStore
 from app.services.chat_service.dialogue import (
@@ -527,10 +530,11 @@ def _section_instruction_with_figures(
     docs: list,
     *,
     skip_retrieval: bool,
+    chapter_ids: list[str] | None = None,
 ) -> str:
     if skip_retrieval:
         return ""
-    hint = figure_hint_block_from_docs(docs)
+    hint = figure_hint_block_from_docs(docs, chapter_ids=chapter_ids)
     base = (section_instruction or "").strip()
     if not hint:
         return base
@@ -734,6 +738,45 @@ def _clean_chunk_for_student(text: str) -> str:
     return t.strip()
 
 
+def _context_with_brief(
+    docs: list,
+    char_budget: int,
+    *,
+    collection_name: str,
+    chapter_ids: list[str] | None,
+    chapter_names: list[str] | None,
+    query: str = "",
+) -> str:
+    """Textbook passages for the prompt, with the chapter brief (and NCERT answer) on top.
+
+    Same total size as before: the brief's room comes out of the passage budget.
+    """
+    from app.services.chapter_brief import brief_chars_for, chapter_brief, with_brief
+
+    if not docs or not chapter_ids:
+        return _join_context_within_budget(docs, char_budget=char_budget)
+    try:
+        from app.services.vector_service import fetch_chapter_chunks
+
+        chunks = fetch_chapter_chunks(collection_name, chapter_ids, chapter_names=chapter_names)  # cached
+    except Exception as exc:
+        logger.warning("chapter brief: chapter fetch failed: %s", exc)
+        chunks = []
+    brief = chapter_brief(chunks, max_chars=brief_chars_for(char_budget)) if chunks else ""
+    try:
+        from app.services.answer_key import answer_key_block
+
+        key_block = answer_key_block(query, chunks)
+    except Exception as exc:
+        logger.warning("answer key lookup failed: %s", exc)
+        key_block = ""
+    # Brief, answer key and their headings come out of the passage budget: same total size.
+    overhead = len(brief) + len(key_block) + (120 if brief else 0)
+    passages = _join_context_within_budget(docs, char_budget=max(1500, char_budget - overhead))
+    context = with_brief(passages, brief)
+    return f"{key_block}\n\n{context}" if key_block else context
+
+
 async def chapter_aware_qa(
     query: str,
     *,
@@ -766,6 +809,27 @@ async def chapter_aware_qa(
     from app.services.chapter_scope import is_misheard_confirmation_reply, resolve_chapter_awareness_turn
     from app.services.section_heading import HeadingScope
     from app.services.voice_ack import resolve_dialogue_act
+
+    # "ok, next" / "continue" has no topic words: teach the next chapter topic in book order.
+    if chapter_ids and not False:
+        from app.services.next_topic import next_topic_query
+
+        try:
+            _nq = await asyncio.to_thread(
+                next_topic_query,
+                query,
+                conversation_history,
+                chapter_ids=chapter_ids,
+                board=board,
+                class_level=class_level,
+                subject_name=subject_name,
+                chapter=chapter or ((chapter_names or [""])[0]),
+                student_key=student_key or "",
+            )
+        except Exception:
+            _nq = None
+        if _nq:
+            query = _nq
 
     recent_hist, session_mem = prepare_conversation_inputs(
         conversation_history,
@@ -802,6 +866,9 @@ async def chapter_aware_qa(
 
     image_block = ""
     math_override = ""
+    from app.services.answer_guard import check_in_verdict, scrub_false_praise, verdict_block
+
+    check_in = check_in_verdict(query, conversation_history, class_level=class_level or "")
     prefer_image_over_rag = False
     if image_ids and student_user_id is not None:
         from app.modules.image_understanding.service import understand as understand_images
@@ -1020,9 +1087,22 @@ async def chapter_aware_qa(
         docs=docs,
         part_out=overview_info,
     )
-    context = "" if skip_retrieval else _join_context_within_budget(
-        docs, char_budget=_overview_doc_budget(overview_info, CONTEXT_CHAR_BUDGET)
-    )
+    if skip_retrieval:
+        context = ""
+    elif overview_info.get("overview"):
+        context = _join_context_within_budget(
+            docs, char_budget=_overview_doc_budget(overview_info, CONTEXT_CHAR_BUDGET)
+        )
+    else:
+        context = await asyncio.to_thread(
+            _context_with_brief,
+            docs,
+            CONTEXT_CHAR_BUDGET,
+            collection_name=collection_name,
+            chapter_ids=chapter_ids,
+            chapter_names=chapter_names,
+            query=effective_query,
+        )
     if overview_info.get("topic_keys") and student_key and str(student_key).isdigit():
         from app.modules.student_learning.topic_progress import record_turn_topic_progress as _rtp
 
@@ -1064,7 +1144,10 @@ async def chapter_aware_qa(
         chapter=chapter,
         student_name=student_name,
         section_instruction=_section_instruction_with_figures(
-            section_instruction, docs, skip_retrieval=skip_retrieval
+            section_instruction,
+            docs,
+            skip_retrieval=skip_retrieval,
+            chapter_ids=chapter_ids,
         ),
         heading_scope=scope,
         conversation_history=recent_hist,
@@ -1080,6 +1163,8 @@ async def chapter_aware_qa(
         image_understanding_block=image_block,
         math_engine_override=math_override,
     )
+    if messages is not None and check_in is not None:
+        messages[0]["content"] = messages[0]["content"] + "\n\n" + verdict_block(check_in)
     if messages is None:
         answer = _best_chunk_fallback(effective_query, docs)
         related: list[dict] = []
@@ -1130,6 +1215,9 @@ async def chapter_aware_qa(
         subject_name=subject_name,
         query=effective_query,
     )
+    policy = _answer_policy(effective_query, subject_name, answer_type, math_override, voice=False)
+    if policy.thinks:
+        token_limit = (token_limit or LLM_MAX_TOKENS) + policy.extra_tokens
 
     from app.services.image_service.image_intent_extractor import (
         figure_numbers_cited_in_text as _cited_figs,
@@ -1153,7 +1241,11 @@ async def chapter_aware_qa(
     llm_ok = False
     try:
         answer = await _cs()._call_mistral_async(
-            messages, max_tokens=token_limit, empty_fallback=""
+            messages,
+            max_tokens=token_limit,
+            empty_fallback="",
+            temperature=policy.temperature,
+            mode=policy.mode,
         )
         if not (answer or "").strip():
             raise RuntimeError("LLM returned no answer after retries")
@@ -1190,6 +1282,22 @@ async def chapter_aware_qa(
     from app.services.arithmetic_check import trim_incomplete_tail
 
     answer = trim_incomplete_tail(fix_arithmetic_claims(answer))
+    answer = await _verified_answer(messages, answer, policy, token_limit, subject_name)
+    unscrubbed = answer
+    answer = scrub_false_praise(answer, check_in, query)
+    from app.services.problem_log import log_turn
+
+    log_turn(
+        query,
+        answer,
+        conversation_history,
+        {"false_praise_removed": answer != unscrubbed},
+        subject=subject_name or "",
+        class_level=class_level or "",
+        chapter=chapter or "",
+        channel="chat",
+        answer_mode=policy.mode,
+    )
     if chapter_ids:
         from app.services.chat_service.images import scrub_unknown_figure_cites
 
@@ -1277,12 +1385,28 @@ async def chapter_aware_qa(
     if requested_figs_ns:
         related = _merge_cited_image_rows(requested_figs_ns, related)
 
-    from app.services.chat_service.images import figure_inventory_text
+    from app.services.chat_service.images import (
+        attached_figure_numbers,
+        figure_inventory_text,
+        scrub_unknown_figure_cites,
+    )
     from app.services.image_service.image_intent_extractor import is_chapter_figure_list_ask
 
     if is_chapter_figure_list_ask(effective_query) and related:
         answer = figure_inventory_text(related)
         math_lesson = science_experiment = None
+    elif chapter_ids and related:
+        # Final sync when cards attached: drop any remaining Fig. N that has no card
+        # (partial DB hits / URL dedupe). Skip when retrieval returned [] so a timeout
+        # does not strip DB-valid cites the first scrub already kept.
+        answer = await asyncio.to_thread(
+            lambda: scrub_unknown_figure_cites(
+                answer,
+                chapter_ids,
+                question=query,
+                attached_numbers=attached_figure_numbers(related),
+            )
+        )
 
     await _mentor_profile_after_turn(
         student_key,
@@ -1300,6 +1424,106 @@ async def chapter_aware_qa(
             agent_mode=agent_mode,
         )
     return answer, related, math_lesson, science_experiment
+
+
+async def _match_ncert_answer(
+    messages: list[dict],
+    answer: str,
+    token_limit: int | None,
+    policy,
+    meta: dict | None,
+) -> str:
+    """When the official NCERT answer is in the prompt and ours disagrees, re-solve once."""
+    from app.services import answer_key
+
+    note = answer_key.correction_note(messages, answer)
+    if not note:
+        if meta is not None and answer_key.official_answer_from_messages(messages):
+            meta["ncert_answer_match"] = True
+        return answer
+    try:
+        again = await _cs()._call_mistral_async(
+            list(messages) + [{"role": "assistant", "content": answer}, {"role": "user", "content": note}],
+            max_tokens=token_limit,
+            empty_fallback="",
+            temperature=0.0,
+            mode="reason" if policy.mode == "fast" else policy.mode,
+        )
+    except Exception as exc:
+        logger.warning("NCERT answer re-solve failed: %s", exc)
+        return answer
+    if (again or "").strip() and not answer_key.correction_note(messages, again):
+        logger.info("NCERT answer re-solve accepted")
+        if meta is not None:
+            meta["ncert_answer_match"] = True
+        return again.strip()
+    if meta is not None:
+        meta["ncert_answer_match"] = False
+    return answer
+
+
+async def _verified_answer(
+    messages: list[dict],
+    answer: str,
+    policy,
+    token_limit: int | None,
+    subject_name: str,
+    *,
+    regenerate: bool = True,
+    meta: dict | None = None,
+) -> str:
+    """SymPy-check every equation; fix wrong numbers, re-solve once if a step is wrong.
+
+    Phase 1 items 3 and 5: the student never sees an equation that is false when we can tell.
+    """
+    from app.services.equation_check import check_equations, correction_note
+
+    if regenerate:
+        answer = await _match_ncert_answer(messages, answer, token_limit, policy, meta)
+    report = check_equations(answer)
+    if meta is not None and report.checked:
+        meta["equations_checked"] = report.checked
+        meta["equations_verified"] = report.ok
+    if report.ok:
+        return report.text
+    if not regenerate:
+        return report.text
+    retry = list(messages) + [
+        {"role": "assistant", "content": answer},
+        {"role": "user", "content": correction_note(report)},
+    ]
+    try:
+        again = await _cs()._call_mistral_async(
+            retry,
+            max_tokens=token_limit,
+            empty_fallback="",
+            temperature=0.0,
+            mode="reason" if policy.mode == "fast" else policy.mode,
+        )
+    except Exception as exc:
+        logger.warning("equation re-solve failed: %s", exc)
+        return report.text
+    second = check_equations(again or "")
+    if (again or "").strip() and len(second.wrong) < len(report.wrong):
+        if meta is not None:
+            meta["equations_verified"] = second.ok
+        logger.info("equation re-solve accepted (wrong %d -> %d)", len(report.wrong), len(second.wrong))
+        return second.text
+    return report.text
+
+
+def _answer_policy(query: str, subject_name: str, answer_type: str, math_override: str, *, voice: bool):
+    """Fast / reason / hard for this turn (see app.services.answer_policy)."""
+    from app.services.answer_policy import choose_policy
+
+    return choose_policy(
+        query,
+        subject_name=subject_name,
+        answer_type=answer_type,
+        question_type=detect_question_type(query),
+        math_solved=bool(math_override),
+        voice=voice,
+    )
 
 
 async def chapter_aware_qa_stream(
@@ -1354,6 +1578,26 @@ async def chapter_aware_qa_stream(
         # The Continue button: whatever its label, this turn is the next walkthrough part.
         if not is_chapter_overview_request(query):
             query = f"Explain this chapter (part {int(overview_part)})"
+    # "ok, next" / "continue" has no topic words: teach the next chapter topic in book order.
+    if chapter_ids and not quiz_pending:
+        from app.services.next_topic import next_topic_query
+
+        try:
+            _nq = await asyncio.to_thread(
+                next_topic_query,
+                query,
+                conversation_history,
+                chapter_ids=chapter_ids,
+                board=board,
+                class_level=class_level,
+                subject_name=subject_name,
+                chapter=chapter or ((chapter_names or [""])[0]),
+                student_key=student_key or "",
+            )
+        except Exception:
+            _nq = None
+        if _nq:
+            query = _nq
     try:
         from app.modules.monitoring.activity import bind_request_surface
 
@@ -1528,6 +1772,9 @@ async def chapter_aware_qa_stream(
 
     image_block = ""
     math_override = ""
+    from app.services.answer_guard import check_in_verdict, scrub_false_praise, verdict_block
+
+    check_in = check_in_verdict(query, conversation_history, class_level=class_level or "")
     prefer_image_over_rag = False
     if image_ids and student_user_id is not None:
         if emit_status:
@@ -1627,6 +1874,7 @@ async def chapter_aware_qa_stream(
             chapter_ids=chapter_ids,
             chapter_names=chapter_names,
             k=retrieval_k,
+            context_chars=context_budget,
         )
         if pipeline_timing is not None:
             pipeline_timing.mark_rag_done()
@@ -1638,6 +1886,7 @@ async def chapter_aware_qa_stream(
             chapter_ids=chapter_ids,
             chapter_names=chapter_names,
             k=retrieval_k,
+            context_chars=context_budget,
         )
 
     if student_key and student_key.isdigit() and chapter_ids and not skip_retrieval and not prefer_image_over_rag:
@@ -1731,6 +1980,7 @@ async def chapter_aware_qa_stream(
             chapter_ids=chapter_ids,
             chapter_names=chapter_names,
             k=retrieval_k,
+            context_chars=context_budget,
         )
 
     if docs and wants_new_content(query):
@@ -1840,9 +2090,20 @@ async def chapter_aware_qa_stream(
         split_parts=not voice_mode,
         part_out=overview_info,
     )
-    context = _join_context_within_budget(
-        docs, char_budget=_overview_doc_budget(overview_info, context_budget)
-    )
+    if overview_info.get("overview") or skip_retrieval:
+        context = _join_context_within_budget(
+            docs, char_budget=_overview_doc_budget(overview_info, context_budget)
+        )
+    else:
+        context = await asyncio.to_thread(
+            _context_with_brief,
+            docs,
+            context_budget,
+            collection_name=collection_name,
+            chapter_ids=chapter_ids,
+            chapter_names=chapter_names,
+            query=effective_query,
+        )
     if overview_info.get("topic_keys") and student_key and str(student_key).isdigit():
         from app.modules.student_learning.topic_progress import record_turn_topic_progress as _rtp
 
@@ -1991,6 +2252,8 @@ async def chapter_aware_qa_stream(
             messages[0]["content"] = messages[0]["content"] + "\n\n" + image_block
         if math_override:
             messages[0]["content"] = messages[0]["content"] + "\n\n" + math_override
+        if check_in is not None:
+            messages[0]["content"] = messages[0]["content"] + "\n\n" + verdict_block(check_in)
         if coverage_guidance:
             messages[0]["content"] = messages[0]["content"] + "\n\n" + coverage_guidance
         rapport = voice_ctx.get("rapport_hint") or ""
@@ -2051,7 +2314,10 @@ async def chapter_aware_qa_stream(
             chapter=chapter,
             student_name=student_name,
             section_instruction=_section_instruction_with_figures(
-                section_instruction, docs, skip_retrieval=skip_retrieval
+                section_instruction,
+                docs,
+                skip_retrieval=skip_retrieval,
+                chapter_ids=chapter_ids,
             ),
             heading_scope=scope,
             conversation_history=recent_hist,
@@ -2149,6 +2415,11 @@ async def chapter_aware_qa_stream(
             subject_name=subject_name,
             query=effective_query,
         )
+    policy = _answer_policy(effective_query, subject_name, answer_type, math_override, voice=voice_mode)
+    if policy.thinks:
+        voice_token_limit = (voice_token_limit or LLM_MAX_TOKENS) + policy.extra_tokens
+    if voice_metadata_out is not None:
+        voice_metadata_out["answer_mode"] = policy.mode
 
     async def _retrieve_images_for_answer(
         answer_text: str, *, llm_ok: bool = True
@@ -2338,12 +2609,21 @@ async def chapter_aware_qa_stream(
         count = requested_count(query)
         # "In three sentences": held and trimmed — a fourth "Does that help?" breaks the request.
         sentence_cap = count[0] if count and count[1] == "sentences" else 0
+        # Phase 3 #15: a spoken maths answer is held until its equations are verified —
+        # once a wrong number is spoken it can't be taken back.
+        hold_for_check = bool(
+            voice_live_teaching
+            and policy.thinks
+            and _is_mathematics_subject(subject_name)
+            and os.environ.get("VOICE_HOLD_MATH_UNTIL_CHECKED", "1") not in ("0", "false", "no")
+        )
         opening = ""
         async for token in _cs()._stream_mistral_async(
             messages,
             max_tokens=voice_token_limit,
             feature="voice" if voice_mode else "chat",
-            temperature=stream_temperature,
+            temperature=policy.temperature if policy.temperature is not None else stream_temperature,
+            mode=policy.mode,
         ):
             if bridging:
                 opening += token
@@ -2362,7 +2642,7 @@ async def chapter_aware_qa_stream(
             if lead_pending:
                 token, lead_pending = BRIDGE_LEAD + " " + token, False
             full_answer.append(token)
-            if sentence_cap:
+            if sentence_cap or hold_for_check:
                 continue
             await _maybe_emit_bootstrap_images("".join(full_answer))
             yield token
@@ -2378,7 +2658,7 @@ async def chapter_aware_qa_stream(
             if lead_pending:
                 tail, lead_pending = BRIDGE_LEAD + " " + tail, False
             full_answer.append(tail)
-            if not sentence_cap:
+            if not sentence_cap and not hold_for_check:
                 yield tail
         answer_text = "".join(full_answer)
         if sentence_cap and answer_text.strip():
@@ -2444,16 +2724,50 @@ async def chapter_aware_qa_stream(
         from app.services.arithmetic_check import trim_incomplete_tail
 
         checked = trim_incomplete_tail(fix_arithmetic_claims(answer_text))
+        if llm_ok:
+            checked = await _verified_answer(
+                messages,
+                checked,
+                policy,
+                voice_token_limit,
+                subject_name,
+                # A spoken answer already out can only have numbers corrected; a held one can be re-solved.
+                regenerate=not voice_live_teaching or hold_for_check,
+                meta=voice_metadata_out,
+            )
+        if voice_metadata_out is not None and math_override and voice_metadata_out.get("equations_verified") is not False:
+            voice_metadata_out["math_engine_solved"] = True  # the final answer came from SymPy
+        unscrubbed = checked
+        checked = scrub_false_praise(checked, check_in, query)
+        turn_flags: dict = dict(voice_metadata_out or {})
+        if checked != unscrubbed:
+            turn_flags["false_praise_removed"] = True
         if chapter_ids:
             from app.services.chat_service.images import scrub_unknown_figure_cites
 
             checked = await asyncio.to_thread(
                 lambda: scrub_unknown_figure_cites(checked, chapter_ids, question=query)
             )
+        if hold_for_check and llm_ok and checked.strip():
+            yield checked  # verified — now it can be spoken
         if checked != answer_text:
             answer_text = checked
             if emit_clean_answer:
                 await emit_clean_answer(answer_text)
+        if llm_ok:
+            from app.services.problem_log import log_turn
+
+            log_turn(
+                query,
+                answer_text,
+                conversation_history,
+                turn_flags,
+                subject=subject_name or "",
+                class_level=class_level or "",
+                chapter=chapter or "",
+                channel="voice" if voice_mode else "chat",
+                answer_mode=policy.mode,
+            )
         math_lesson = None
         science_experiment = None
         should_finalize_math = use_text_format or (
@@ -2557,7 +2871,11 @@ async def chapter_aware_qa_stream(
         if requested_figs and not final_imgs:
             final_imgs = requested_figs
         last_imgs = final_imgs
-        from app.services.chat_service.images import figure_inventory_text
+        from app.services.chat_service.images import (
+            attached_figure_numbers,
+            figure_inventory_text,
+            scrub_unknown_figure_cites,
+        )
         from app.services.image_service.image_intent_extractor import is_chapter_figure_list_ask
 
         if is_chapter_figure_list_ask(effective_query) and final_imgs:
@@ -2565,6 +2883,19 @@ async def chapter_aware_qa_stream(
             answer_text = inv
             if emit_clean_answer:
                 await emit_clean_answer(inv)
+        elif chapter_ids and final_imgs:
+            synced = await asyncio.to_thread(
+                lambda: scrub_unknown_figure_cites(
+                    answer_text,
+                    chapter_ids,
+                    question=query,
+                    attached_numbers=attached_figure_numbers(final_imgs),
+                )
+            )
+            if synced != answer_text:
+                answer_text = synced
+                if emit_clean_answer:
+                    await emit_clean_answer(answer_text)
         _log_image_stage("final_emit", final_imgs)
         if emit_related_images:
             await emit_related_images(final_imgs)
@@ -2602,7 +2933,11 @@ async def chapter_aware_qa_stream(
                     from app.services.voice_tutor import check_question_answer, pending_question
 
                     asked = pending_question(answer_text)
-                    expected = check_question_answer(asked, class_level=class_level) if asked else ""
+                    expected = (
+                        check_question_answer(asked, class_level=class_level, context=answer_text)
+                        if asked
+                        else ""
+                    )
                     if expected:
                         voice_metadata_out["quiz_expected"] = expected
                 logger.info(

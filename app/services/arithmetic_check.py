@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 _SUP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
 # A plain integer that is not part of 1,000 / 2.5 (those are left alone).
 _NUM = r"(?<![\d,.])\d{1,6}(?![.,]?\d)"
-_RESULT = r"(\**\s*)(\d{1,3}(?:,\d{2,3})+|\d{1,12})(\s*\**)"
+_RESULT = r"(\**\s*)(\d{1,3}(?:,\d{2,3})+|\d{1,12})(\s*\**)(?!\d|\s*(?:[\^²³×✕*/·]|\\times|\\cdot|[+\-−]\s*\d))"
 _EQ = r"\s*(?:=|is|equals|gives(?:\s+you)?|makes)\s*"
 
 _POWER_RE = re.compile(

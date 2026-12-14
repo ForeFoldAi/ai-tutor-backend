@@ -1,4 +1,5 @@
 import os
+from contextvars import ContextVar
 
 from dotenv import load_dotenv
 
@@ -57,12 +58,31 @@ _PROVIDERS: dict[str, dict[str, str]] = {
 }
 
 
+# Per-request answer mode, set by app.services.answer_policy around one answer:
+#   "fast"   — greetings, short facts: no thinking, first word fast (the old default)
+#   "reason" — maths and why/how questions: the model works it out before writing
+#   "hard"   — proofs and unsolved multi-step problems: reasoning + the stronger provider first
+ANSWER_MODE: ContextVar[str] = ContextVar("answer_mode", default="fast")
+
+
+def _thinking_on() -> bool:
+    return ANSWER_MODE.get() in ("reason", "hard")
+
+
 def model_extra_params(model: str) -> dict[str, str]:
-    """Reasoning models think before answering — turn that off/down so the first word comes fast."""
+    """Reasoning models: off for quick turns (fast first word), on for maths / why-how turns."""
     m = (model or "").lower()
     if "qwen3" in m:
+        if _thinking_on():
+            # "hidden": Groq drops the thinking from the reply instead of streaming <think> text.
+            return {
+                "reasoning_effort": os.environ.get("LLM_QWEN_REASONING_ON", "default"),
+                "reasoning_format": "hidden",
+            }
         return {"reasoning_effort": os.environ.get("LLM_QWEN_REASONING", "none")}
     if "gpt-oss" in m:
+        if _thinking_on():
+            return {"reasoning_effort": os.environ.get("LLM_GPT_OSS_REASONING_ON", "medium")}
         return {"reasoning_effort": os.environ.get("LLM_GPT_OSS_REASONING", "low")}
     return {}
 
@@ -74,7 +94,7 @@ def model_chat_template_params(model: str) -> dict:
     """
     m = (model or "").lower()
     if "nemotron" in m:
-        on = os.environ.get("LLM_NEMOTRON_THINKING", "0").strip().lower() in ("1", "true", "yes")
+        on = _thinking_on() or os.environ.get("LLM_NEMOTRON_THINKING", "0").strip().lower() in ("1", "true", "yes")
         return {"chat_template_kwargs": {"enable_thinking": on}}
     return {}
 

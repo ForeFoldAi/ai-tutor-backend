@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 logger = logging.getLogger(__name__)
 # Keepalive cadence for NDJSON answer streams (voice server idle-times-out at 20 s).
@@ -12,7 +12,7 @@ _STREAM_HEARTBEAT_SEC = float(os.environ.get("STREAM_HEARTBEAT_SEC", "5"))
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.services.document_service import process_document
 from app.services.vector_service import create_vector_store, load_vector_store
 from app.config import RETRIEVAL_K
@@ -463,6 +463,10 @@ class ChapterChatRequest(BaseModel):
     affect_trajectory: list[str] | None = None
     # Standing "keep it short" (both modes) and the text tutor's open quiz, echoed back in "done".
     prefers_short: bool = False
+    # Adaptive difficulty from the voice tutor (1 easy … 5 hard) and the current streak (Phase 4 #20).
+    difficulty: int | None = None
+    correct_streak: int = 0
+    wrong_streak: int = 0
     quiz_state: dict | None = None
     # Which part of a long whole-chapter walkthrough to teach (Continue button; 1-based).
     overview_part: int | None = None
@@ -640,6 +644,44 @@ async def chapter_chat(
     }
 
 
+class AnswerFeedbackRequest(BaseModel):
+    """Thumbs up / down on one tutor answer (Phase 6, item 28)."""
+
+    rating: Literal["up", "down"]
+    question: str = Field(default="", max_length=2000)
+    answer: str = Field(default="", max_length=8000)
+    previous_answer: str = Field(default="", max_length=8000)
+    note: str = Field(default="", max_length=500)
+    subject_name: str | None = None
+    class_level: str | None = None
+    chapter: str | None = None
+    channel: Literal["chat", "voice"] = "chat"
+
+
+@app.post("/auth/chat/feedback")
+async def answer_feedback(
+    req: AnswerFeedbackRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Thumbs-down answers go to the problem log, which feeds the test set (scripts/eval)."""
+    from app.services import problem_log
+
+    logger.info("[FEEDBACK] rating=%s channel=%s subject=%s", req.rating, req.channel, req.subject_name)
+    if req.rating == "down":
+        problem_log.record(
+            ["thumbs_down"],
+            query=req.question,
+            answer=req.answer,
+            previous_answer=req.previous_answer,
+            subject=req.subject_name or "",
+            class_level=req.class_level or "",
+            chapter=req.chapter or "",
+            channel=req.channel,
+            note=req.note,
+        )
+    return {"ok": True}
+
+
 @app.post("/auth/chat/stream")
 async def chapter_chat_stream(
     req: ChapterChatRequest,
@@ -749,6 +791,11 @@ async def chapter_chat_stream(
                 if not nxt.done():
                     nxt.cancel()
 
+        from app.services.answer_layouts import learner_level_var
+
+        learner_level_var.set(
+            (req.difficulty, req.correct_streak, req.wrong_streak) if req.difficulty else None
+        )
         try:
             async for token in with_heartbeat(chapter_aware_qa_stream(
                 req.query or "",
@@ -830,6 +877,9 @@ async def chapter_chat_stream(
                             "grounded",
                             "llm_failed",
                             "topic_tag",
+                            "equations_checked",
+                            "equations_verified",
+                            "math_engine_solved",
                         )
                         if k in voice_meta
                     }

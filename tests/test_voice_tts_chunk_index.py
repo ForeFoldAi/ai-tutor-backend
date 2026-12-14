@@ -19,7 +19,7 @@ def test_synthesize_mp3_forwards_chunk_index():
 
             return _gen()
 
-    def _communicate(text, *, voice, chunk_index=0):
+    def _communicate(text, *, voice, chunk_index=0, rate_offset=0):
         seen.append(chunk_index)
         return FakeCommunicate()
 

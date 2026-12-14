@@ -15,7 +15,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 GRADES = ("CORRECT", "PARTIAL", "INCORRECT", "UNCERTAIN", "NOT_AN_ANSWER")
-MAX_ATTEMPTS = 2
+MAX_ATTEMPTS = 3  # hint ladder: hint → first step together → full working (Phase 4 #19)
 
 _QUESTION_LINE_RE = re.compile(
     r"^\s*(?:\*\*)?\s*(?:Q(?:uestion)?\s*)?(\d{1,2})\s*[.):\-]\s*(?:\*\*)?\s*(.+?)\s*$",
@@ -45,13 +45,32 @@ def parse_quiz_questions(answer_text: str) -> list[str]:
     return questions[:10]
 
 
+def _expected_answer(question: str) -> str:
+    """SymPy answer for a numeric / algebra question, "" when it can't be computed exactly."""
+    if re.search(r"\b[a-d]\)\s", question):  # multiple choice: graded by option letter
+        return ""
+    try:
+        from app.services.voice_tutor import check_question_answer
+
+        return check_question_answer(question, context=question)
+    except Exception:
+        return ""
+
+
 def new_quiz_state(answer_text: str, context: str = "") -> dict | None:
     questions = parse_quiz_questions(answer_text)
     if not questions:
         return None
     return {
         "items": [
-            {"question": q, "attempts": 0, "done": False, "revealed": False, "outcome": None}
+            {
+                "question": q,
+                "expected": _expected_answer(q),
+                "attempts": 0,
+                "done": False,
+                "revealed": False,
+                "outcome": None,
+            }
             for q in questions
         ],
         "context": (context or "")[:2000],
@@ -131,17 +150,68 @@ async def grade_quiz_answer(state: dict, answer: str) -> list[dict]:
         "Output one line per question the reply addresses, exactly: <number>: <CORRECT|PARTIAL|INCORRECT|"
         "UNCERTAIN|NOT_AN_ANSWER> | <the correct answer in under 12 words>"
     )
+    grades: list[dict] = []
     for attempt in range(2):
         try:
             raw = await llm_client.complete(
-                [{"role": "user", "content": prompt}], feature="chat", max_tokens=60 + 30 * len(idx)
+                [{"role": "user", "content": prompt}],
+                feature="chat",
+                max_tokens=60 + 30 * len(idx) + 1024,  # room for hidden reasoning
+                temperature=0.0,
+                mode="reason",
             )
             grades = parse_grades(raw, idx)
             if grades:
-                return grades
+                break
         except Exception as exc:
             logger.warning("quiz grading attempt %d failed: %s", attempt + 1, exc)
-    return []
+    return exact_override(state, answer, grades)
+
+
+def _numbered_parts(answer: str) -> dict[int, str]:
+    """'1) 1.25 2) photosynthesis' -> {1: '1.25', 2: 'photosynthesis'}."""
+    marks = list(re.finditer(r"(?:^|[\s,;])(?:q(?:uestion)?\s*)?(\d{1,2})\s*[).:\-]\s+", answer or "", re.I))
+    out: dict[int, str] = {}
+    for n, m in enumerate(marks):
+        end = marks[n + 1].start() if n + 1 < len(marks) else len(answer)
+        out[int(m.group(1))] = answer[m.end() : end].strip(" ,;")
+    return out
+
+
+def exact_override(state: dict, answer: str, grades: list[dict]) -> list[dict]:
+    """Numeric / algebra questions are graded exactly; the LLM grade only stands where we can't.
+
+    With one open question the whole reply is the attempt; with several, only rows the LLM
+    already tied to a question are checked (we can't split "1) 15 2) 3/4" reliably ourselves).
+    """
+    from app.services.answer_match import exact_verdict
+
+    items = _items(state)
+    open_idx = open_indexes(state)
+    by_index = {g["index"]: g for g in grades if isinstance(g.get("index"), int)}
+    parts = _numbered_parts(answer) if len(open_idx) > 1 else {}
+    targets = open_idx if len(open_idx) == 1 else [i for i in open_idx if (i + 1) in parts]
+    for i in targets:
+        if i >= len(items):
+            continue
+        attempt = answer if len(open_idx) == 1 else parts[i + 1]
+        expected = (items[i].get("expected") or "").strip()
+        current = by_index.get(i)
+        if not expected or (current and current.get("grade") in ("UNCERTAIN", "NOT_AN_ANSWER")):
+            continue
+        verdict = exact_verdict(expected, attempt)
+        if verdict is None:
+            continue
+        if current is None:
+            current = {"index": i, "grade": verdict, "note": expected}
+            by_index[i] = current
+        elif current.get("grade") != verdict:
+            logger.info("quiz exact grade Q%d: LLM said %s, exact says %s", i + 1, current.get("grade"), verdict)
+            current["grade"] = verdict
+            current["note"] = expected
+    for i, g in by_index.items():
+        g.setdefault("student", answer if len(open_idx) == 1 else parts.get(i + 1, answer))
+    return [by_index[k] for k in sorted(by_index)]
 
 
 def apply_grades(state: dict, grades: list[dict]) -> dict:
@@ -181,9 +251,23 @@ def build_feedback_block(state: dict, grades: list[dict]) -> str:
         elif grade == "UNCERTAIN":
             lines.append(f"- {q}: the student is unsure. Give one encouraging hint (not the answer) and invite a try.")
         elif it.get("revealed"):
-            lines.append(f"- {q}: wrong again. Give the answer kindly in one line: {note}")
+            lines.append(f"- {q}: wrong again. Show the working step by step, ending with the answer: {note}")
         else:
-            lines.append(f"- {q}: not right yet. Give one hint (do not reveal the answer) and ask them to try again.")
+            slip = ""
+            if it.get("expected") and g.get("student"):
+                from app.services.mistake_diagnosis import diagnose_mistake
+
+                found = diagnose_mistake(it["question"], it["expected"], g["student"])
+                slip = f" The likely slip (say it kindly): {found}" if found else ""
+            if int(it.get("attempts") or 0) >= 2:
+                lines.append(
+                    f"- {q}: not right yet (second try). Work the FIRST step together with real numbers, "
+                    f"stop before the final answer, and ask them to finish it.{slip}"
+                )
+            else:
+                lines.append(
+                    f"- {q}: not right yet. Give one hint (do not reveal the answer) and ask them to try again.{slip}"
+                )
     remaining = open_indexes(state)
     total = len(items)
     if remaining:

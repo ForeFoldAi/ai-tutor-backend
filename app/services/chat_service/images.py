@@ -87,8 +87,16 @@ def _docs_text(docs: list[Any] | None) -> str:
     return "\n".join(parts)
 
 
-def figure_hint_block_from_docs(docs: list[Any] | None) -> str:
-    """Short prompt block so the tutor only names figures present in RAG."""
+def figure_hint_block_from_docs(
+    docs: list[Any] | None,
+    *,
+    chapter_ids: list[str] | None = None,
+) -> str:
+    """Short prompt block so the tutor only names figures that can be shown.
+
+    Prefer chapter image inventory (extracted, visible assets) over RAG-only mentions so
+    the model does not cite Fig. N when no matching image will attach.
+    """
     from app.services.image_service.image_intent_extractor import (
         activity_numbers_cited_in_text,
         figure_numbers_cited_in_text,
@@ -97,11 +105,22 @@ def figure_hint_block_from_docs(docs: list[Any] | None) -> str:
     docs_text = _docs_text(docs)
     nums = figure_numbers_cited_in_text(docs_text)[:8]
     acts = activity_numbers_cited_in_text(docs_text)[:8]
+
+    # Keep only figures that have a showable textbook image in this chapter.
+    if chapter_ids and nums:
+        try:
+            found = _db_figures_for_numbers(chapter_ids, nums)
+            showable = {str(f.get("figure_number") or "").strip() for f in found}
+            nums = [n for n in nums if n in showable]
+        except Exception:
+            logger.warning("figure hint inventory filter failed", exc_info=True)
+
     if not nums and not acts:
         return (
             "TEXTBOOK FIGURES: If the student asks to show Fig./Figure N or Activity N, acknowledge "
             "it is being shown — never say you cannot see textbook figures. Do not invent figure or "
-            "activity numbers. If they ask to list chapter figures, say the figures are shown below "
+            "activity numbers. Name a Fig. N only when you are sure the app can attach its image. "
+            "If they ask to list chapter figures, say the figures are shown below "
             "— do not invent a list."
         )
     parts: list[str] = []
@@ -114,9 +133,11 @@ def figure_hint_block_from_docs(docs: list[Any] | None) -> str:
     listed_all = "; ".join(parts)
     return (
         f"TEXTBOOK FIGURES / ACTIVITIES IN CONTEXT (app shows matching images automatically): "
-        f"{listed_all}. You may name only these. If the student asks to show one of them, "
-        "acknowledge briefly — never say you cannot see it. When you name an Activity N, the "
-        "diagram is shown on their screen — say so and describe what they see; do not send them "
+        f"{listed_all}. You may name only these — and only when an image can appear with your reply. "
+        "If the student asks to show one of them, "
+        "acknowledge briefly — never say you cannot see it. When you name an Activity N, explain "
+        "it from the chapter text; its diagram appears below only when the app finds one, so say "
+        "\"if the diagram is shown below\" rather than claiming it is on screen, and do not send them "
         "to the book for the picture. Do not invent other figure or activity numbers. "
         "If they ask to list chapter figures, say the figures are shown below."
     )
@@ -506,12 +527,22 @@ _FIG_CITE_PHRASE = (
 
 
 def scrub_unknown_figure_cites(
-    answer: str, chapter_ids: list[str] | None, *, question: str = ""
+    answer: str,
+    chapter_ids: list[str] | None,
+    *,
+    question: str = "",
+    attached_numbers: list[str] | set[str] | None = None,
 ) -> str:
-    """Drop "check Fig. 2.7" when the chapter has no Fig. 2.7.
+    """Drop Fig. N cites that will not (or did not) get a matching image card.
 
-    The model sometimes names a figure from another chapter or invents a number; the app then
-    shows no image and the student is sent looking for a figure that is not there.
+    The model sometimes names a figure from another chapter, invents a number, or cites a
+    real chapter figure whose image was never extracted. Leaving those names in prose while
+    fewer images attach confuses the student (e.g. "Figs. 2.3, 2.12, and 2.16" with only two
+    cards). Scrub any cite that is not showable — unless the student asked for that figure
+    ("Fig. 2.7 is not in this chapter" stays as the honest reply).
+
+    When *attached_numbers* is provided (post image-select), that set is the allow-list so
+    text stays in sync with the images actually emitted.
     """
     from app.services.image_service.image_intent_extractor import figure_numbers_cited_in_text
 
@@ -519,34 +550,29 @@ def scrub_unknown_figure_cites(
     # A figure the student asked for stays: "Fig. 2.7 is not in this chapter" is the honest reply.
     asked = set(figure_numbers_cited_in_text(question or ""))
     cited = [n for n in figure_numbers_cited_in_text(text) if n not in asked]
-    if not cited or not chapter_ids:
+    if not cited:
         return text
-    try:
-        found = _db_figures_for_numbers(chapter_ids, cited)
-    except Exception:
-        logger.warning("figure cite check failed", exc_info=True)
-        return text
-    known = {str(f.get("figure_number") or "").strip() for f in found}
+
+    if attached_numbers is not None:
+        known = {str(n).strip() for n in attached_numbers if str(n).strip()}
+    else:
+        if not chapter_ids:
+            return text
+        try:
+            found = _db_figures_for_numbers(chapter_ids, cited)
+        except Exception:
+            logger.warning("figure cite check failed", exc_info=True)
+            return text
+        known = {str(f.get("figure_number") or "").strip() for f in found}
+
     unknown = [n for n in cited if n not in known]
-    if not unknown:
-        return text
-    # Fig. 1.17 in a chapter of Fig. 1.x figures is real (its image just wasn't extracted):
-    # keep it. Only another chapter's numbering (Fig. 2.7 here) is scrubbed.
-    try:
-        prefixes = _chapter_figure_prefixes(chapter_ids)
-    except Exception:
-        logger.warning("figure prefix lookup failed", exc_info=True)
-        return text
-    if not prefixes:
-        return text
-    unknown = [n for n in unknown if n.split(".")[0] not in prefixes]
     if not unknown:
         return text
 
     from app.services.image_service.image_intent_extractor import _FIG_NUM_RE, _FIG_REF_QUERY_RE
 
     def _trim_list(m: re.Match) -> str:
-        """'Figs. 1.7 and 2.9' → 'Fig. 1.7' when only 1.7 exists."""
+        """'Figs. 1.7 and 2.9' → 'Fig. 1.7' when only 1.7 is showable."""
         nums = _FIG_NUM_RE.findall(m.group(1))
         if len(nums) < 2:
             return m.group(0)
@@ -575,5 +601,15 @@ def scrub_unknown_figure_cites(
         text = re.sub(
             r"(^|[.!?]\s+)your textbook", lambda m: m.group(1) + "Your textbook", text, flags=re.M
         )
-    logger.info("Scrubbed figure cites not in chapter: %s", unknown)
+    logger.info("Scrubbed figure cites without showable image: %s", unknown)
     return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
+def attached_figure_numbers(images: list[dict] | None) -> list[str]:
+    """Ordered unique figure_number values from emitted related_images rows."""
+    out: list[str] = []
+    for im in images or []:
+        n = str(im.get("figure_number") or "").strip()
+        if n and n not in out:
+            out.append(n)
+    return out

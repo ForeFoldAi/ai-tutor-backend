@@ -130,10 +130,12 @@ _CONTENT_KIND_RULES: list[tuple[str, list[str]]] = [
 
 _TABLE_REF_QUERY_RE = re.compile(r"(?i)\b(?:table|tbl\.?)\s*(\d+(?:\.\d+)*)")
 _FORMULA_REF_QUERY_RE = re.compile(r"(?i)\b(?:formula|equation|eq\.?)\s*(\d+(?:\.\d+)*)")
-# "Fig. 2.7", "figure no 2.7", "Figure No. 2.7", "Figure-2.7", "fig#2.7", "Figs. 2.7 and 2.8".
+# "Fig. 2.7", "figure no 2.7", "Figure No. 2.7", "Figure-2.7", "fig#2.7",
+# "Figs. 2.7 and 2.8", "Figures 2.7, 2.8 and 2.9", "Figs. 2.3, 2.12, and 2.16"
+# (Oxford comma before and/& must be consumed or the last number is orphaned in prose).
 _FIG_REF_QUERY_RE = re.compile(
     r"(?i)\bfig(?:ure)?s?\.?\s*(?:no\.?|number|#)?\s*[-–:]?\s*"
-    r"(\d+(?:\.\d+)*(?:\s*(?:,|&|and|to|–)\s*\d+(?:\.\d+)*)*)"
+    r"(\d+(?:\.\d+)*(?:\s*(?:,\s*(?:and\s+|&\s+)?|&|and|to|–)\s*\d+(?:\.\d+)*)*)"
 )
 _FIG_NUM_RE = re.compile(r"\d+(?:\.\d+)*")
 _ACTIVITY_REF_QUERY_RE = re.compile(r"(?i)\bactivity\s*[\.\s:#-]*\s*(\d+(?:\.\d+)*)")

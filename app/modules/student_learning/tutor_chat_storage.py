@@ -19,6 +19,8 @@ _EXTRAS_KEYS = (
     "grounded",
     "is_error",
     "channel",
+    "checked",
+    "rating",
 )
 
 

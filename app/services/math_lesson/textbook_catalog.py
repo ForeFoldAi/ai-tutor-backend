@@ -620,7 +620,7 @@ def _circle_explorer_spec() -> dict[str, Any]:
 _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = [
     (
         re.compile(
-            r"\b(compound\s+interest|CI\b|amount\s*=\s*P|A\s*=\s*P\s*\(|\bGST\b|\btax\b|discount)\b",
+            r"\b(compound\s+interest|CI\b|amount\s*=\s*P|A\s*=\s*P\s*\(|compounded)\b",
             re.I,
         ),
         _compound_interest_spec,
