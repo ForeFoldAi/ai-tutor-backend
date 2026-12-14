@@ -354,7 +354,11 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Total ÷ groups = size of each group.",
     ),
     (
-        re.compile(r"\b(fraction|fractions|numerator|denominator)\b", re.I),
+        re.compile(
+            r"\b(?:fraction|fractions|numerator|denominator)\b|"
+            r"\b\d+\s*/\s*\d+\s*[+\-×x*÷]\s*\d+\s*/\s*\d+",  # 2/3 + 1/4
+            re.I,
+        ),
         lambda: _viz(
             "fractions",
             "Fraction Pizza",
@@ -382,7 +386,8 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "The decimal point separates wholes from parts.",
     ),
     (
-        re.compile(r"\b(percent|percentage|\%|out\s*of\s*100)\b", re.I),
+        # "\b%\b" never matched "25% of": % is not a word character.
+        re.compile(r"\b(?:percent|percentage|out\s*of\s*100|discount|gst)\b|\d\s*%", re.I),
         lambda: _viz(
             "percent-circle",
             "Percentage Grid",
@@ -427,7 +432,13 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Moving left on the line means smaller numbers.",
     ),
     (
-        re.compile(r"\b(clock|time|hour|minute|am|pm|o'clock)\b", re.I),
+        # "each time" / "last time" / "takes 3 hours" are not clock reading.
+        re.compile(
+            r"\b(?:clocks?|o'clock|a\.m\.|p\.m\.|(?:hour|minute)\s+hands?|"
+            r"what\s+(?:is\s+the\s+)?time|tell(?:ing)?\s+(?:the\s+)?time|read(?:ing)?\s+(?:the\s+)?(?:time|clock)|"
+            r"\d{1,2}:\d{2}|quarter\s+(?:past|to)|half\s+past)",
+            re.I,
+        ),
         lambda: _viz(
             "clock-time",
             "Clock & Time",
@@ -529,7 +540,7 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "The hypotenuse is the longest side.",
     ),
     (
-        re.compile(r"\b(sine|cosine|tangent|trigonometry|trig|sohcahtoa)\b", re.I),
+        re.compile(r"\b(?:sine|cosine|tangent|trigonometry|trig|sohcahtoa)\b|\b(?:sin|cos|tan|cosec|sec|cot)\s*(?:\d|θ|\(|[a-z]\b)", re.I),
         lambda: _viz(
             "trig-basic",
             "Trigonometry Explorer",
@@ -564,7 +575,7 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Missing primes make the smallest multiplier that completes the cube or square.",
     ),
     (
-        re.compile(r"\b(profit|loss|discount|simple\s*interest|principal|rate)\b", re.I),
+        re.compile(r"\b(profit|loss|simple\s*interest|principal)\b", re.I),
         lambda: _viz(
             "concept-explorer",
             "Money Maths Explorer",
@@ -580,7 +591,11 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Interest = Principal × Rate ÷ 100.",
     ),
     (
-        re.compile(r"\b(coordinate|plot|ordered\s*pair|cartesian|x\s*axis|y\s*axis)\b", re.I),
+        re.compile(
+            r"\b(?:coordinates?|plot|ordered\s*pair|cartesian|x\s*-?\s*axis|y\s*-?\s*axis|midpoint|"
+            r"distance\s+between\s+(?:the\s+)?points?|section\s+formula)\b|\(\s*-?\d+\s*,\s*-?\d+\s*\)",
+            re.I,
+        ),
         lambda: _viz(
             "coordinate",
             "Coordinate Plane",

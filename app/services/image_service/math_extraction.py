@@ -129,9 +129,9 @@ def is_decorative_math_figure(
     if width > 0 and height > 0:
         if width < 130 and height < 130 and not cap:
             return True
-        aspect = width / max(1, height)
-        if aspect > 2.8 and height < 180 and "?" in cap:
-            return True
+        # Ultra-wide page washes / reprint strips are handled by the shared
+        # classify_page_chrome path (all subjects). Do not use a loose aspect
+        # heuristic here — it false-positives real wide math diagrams.
 
     return False
 

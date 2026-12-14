@@ -132,6 +132,49 @@ class SessionEndResponse(BaseModel):
     ended_at: datetime
 
 
+class ChapterSubtopicOut(BaseModel):
+    key: str
+    title: str
+    done: bool = False
+    current: bool = False
+
+
+class TopicPointerOut(BaseModel):
+    """A place in the chapter: a topic, or one part (subtopic) of it."""
+
+    topic_key: str
+    topic: str
+    subtopic_key: str | None = None
+    subtopic: str | None = None
+
+
+class ChapterTopicOut(BaseModel):
+    key: str
+    title: str
+    section_number: str | None = None
+    done: bool = False
+    current: bool = False
+    progress_pct: int = 0
+    subtopics: list[ChapterSubtopicOut] = []
+
+
+class ChapterTopicsResponse(BaseModel):
+    chapter_id: int
+    chapter_name: str | None = None
+    status: Literal["not_started", "in_progress", "completed"] = "not_started"
+    progress_pct: int = 0
+    topics_total: int = 0
+    topics_covered: int = 0
+    topics_left: int = 0
+    # Chapter marked complete by the student before every topic was covered.
+    self_marked: bool = False
+    # Where the student stopped (most recent topic / part) and what comes next in book order.
+    current: TopicPointerOut | None = None
+    next: TopicPointerOut | None = None
+    last_studied_at: str | None = None
+    topics: list[ChapterTopicOut] = []
+
+
 class ChapterCompleteResponse(BaseModel):
     chapter_id: int
     status: Literal["completed"]
@@ -143,6 +186,9 @@ class TutorChatMessageIn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(max_length=20000)
     created_at: str | None = None
+    # Rich answer parts (textbook figures, math/science panels, sources, Continue button).
+    # Stored as-is so a resumed chat looks like it did live; capped in storage.
+    extras: dict | None = None
 
 
 class TutorChatPutRequest(BaseModel):
@@ -151,6 +197,11 @@ class TutorChatPutRequest(BaseModel):
     thread_id: str | None = Field(default=None, max_length=80)
     active_thread_id: str | None = Field(default=None, max_length=80)
     new_thread: bool = False
+    # Remove one thread for good (the chat list's delete button).
+    delete_thread_id: str | None = Field(default=None, max_length=80)
+    # Rename one thread (defaults to the first question otherwise).
+    rename_thread_id: str | None = Field(default=None, max_length=80)
+    rename_title: str | None = Field(default=None, max_length=80)
 
 
 class TutorChatMessageOut(BaseModel):
@@ -158,6 +209,7 @@ class TutorChatMessageOut(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     created_at: str | None = None
+    extras: dict | None = None
 
 
 class TutorChatThreadOut(BaseModel):

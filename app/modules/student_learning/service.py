@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.auth.exceptions import AuthException
 from app.modules.catalog.models import TextbookUpload
+from app.modules.student_learning.chapter_access import assert_chapter_access
 from app.modules.student_learning.enrollment import (
     compute_scope_key,
     student_book_choices,
@@ -304,11 +305,73 @@ def end_session(db: Session, user: User, session_id: int) -> SessionEndResponse:
     )
 
 
+def get_chapter_topics(db: Session, user: User, chapter_id: int) -> "ChapterTopicsResponse":
+    """Topic checklist for one chapter: every topic + subtopic with done flags and %."""
+    from app.modules.student_learning.schemas import ChapterTopicsResponse
+    from app.modules.student_learning.topic_progress import (
+        chapter_topic_snapshot,
+        resolve_chapter_meta_from_upload,
+    )
+
+    ensure_scope_or_reset(db, user)
+    tb = db.get(TextbookUpload, chapter_id)
+    if tb is None:
+        raise AuthException("Chapter not found.", status.HTTP_404_NOT_FOUND)
+    assert_chapter_access(db, user, [chapter_id])
+    meta = resolve_chapter_meta_from_upload(db, chapter_id)
+    snap = chapter_topic_snapshot(
+        db,
+        user_id=user.id,
+        chapter_id=chapter_id,
+        subject_name=meta.get("subject_name") or "",
+        chapter_name=meta.get("chapter_name"),
+        board=meta.get("board") or "",
+        class_level=meta.get("class_level") or "",
+    )
+    status_v = snap.get("status") or "not_started"
+    if status_v not in ("not_started", "in_progress", "completed"):
+        status_v = "in_progress"
+    return ChapterTopicsResponse(
+        chapter_id=chapter_id,
+        chapter_name=tb.chapter,
+        status=status_v,
+        progress_pct=int(snap.get("progress_pct") or 0),
+        topics_total=int(snap.get("topics_total") or 0),
+        topics_covered=int(snap.get("topics_covered") or 0),
+        topics_left=len(snap.get("remaining") or []),
+        self_marked=bool(snap.get("self_marked")),
+        current=snap.get("current"),
+        next=snap.get("next"),
+        last_studied_at=snap.get("last_studied_at") if snap.get("current") else None,
+        topics=[
+            {
+                "key": str(v.get("key") or ""),
+                "title": str(v.get("title") or ""),
+                "section_number": v.get("section_number"),
+                "done": bool(v.get("done")),
+                "current": bool(v.get("current")),
+                "progress_pct": int(v.get("progress_pct") or 0),
+                "subtopics": [
+                    {
+                        "key": str(x.get("key") or ""),
+                        "title": str(x.get("title") or ""),
+                        "done": bool(x.get("done")),
+                        "current": bool(x.get("current")),
+                    }
+                    for x in (v.get("subtopics") or [])
+                ],
+            }
+            for v in snap.get("topics") or []
+        ],
+    )
+
+
 def complete_chapter(db: Session, user: User, chapter_id: int) -> ChapterCompleteResponse:
     scope_key = ensure_scope_or_reset(db, user)
     tb = db.get(TextbookUpload, chapter_id)
     if tb is None:
         raise AuthException("Chapter not found.", status.HTTP_404_NOT_FOUND)
+    assert_chapter_access(db, user, [chapter_id])
     row = _upsert_progress(
         db,
         user_id=user.id,
@@ -341,6 +404,7 @@ def _messages_to_out(raw: list[dict]) -> list[TutorChatMessageOut]:
             role=m["role"],
             content=m["content"],
             created_at=m.get("created_at"),
+            extras=m.get("extras"),
         )
         for m in raw
     ]
@@ -394,6 +458,7 @@ def put_tutor_chat(
     tb = db.get(TextbookUpload, chapter_id)
     if tb is None:
         raise AuthException("Chapter not found.", status.HTTP_404_NOT_FOUND)
+    assert_chapter_access(db, user, [chapter_id])
 
     cleaned = sanitize_chat_messages([m.model_dump() for m in payload.messages])
     row = db.scalar(
@@ -407,11 +472,29 @@ def put_tutor_chat(
     subject = (payload.subject_name or tb.subject_name or "").strip()[:120]
     doc = parse_chat_storage(row.messages if row is not None else [])
 
+    if payload.delete_thread_id:
+        gone = payload.delete_thread_id.strip()
+        doc["threads"] = [t for t in doc["threads"] if t["id"] != gone]
+        if doc.get("active_thread_id") == gone or not any(
+            t["id"] == doc.get("active_thread_id") for t in doc["threads"]
+        ):
+            doc["active_thread_id"] = doc["threads"][-1]["id"] if doc["threads"] else ""
+        return _save_chat_doc(db, user, chapter_id, row, doc, subject, now)
+
+    if payload.rename_thread_id and (payload.rename_title or "").strip():
+        for t in doc["threads"]:
+            if t["id"] == payload.rename_thread_id.strip():
+                t["title"] = payload.rename_title.strip()[:80]
+                t["renamed"] = True
+                t["updated_at"] = now_iso
+        return _save_chat_doc(db, user, chapter_id, row, doc, subject, now)
+
     if payload.new_thread:
         if doc["threads"] and doc.get("active_thread_id"):
             for t in doc["threads"]:
                 if t["id"] == doc["active_thread_id"] and t.get("messages"):
-                    t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
+                    if not t.get("renamed"):
+                        t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
                     t["updated_at"] = now_iso
                     break
         new_id = new_thread_id()
@@ -438,7 +521,8 @@ def put_tutor_chat(
             if t["id"] == thread_id:
                 if cleaned or payload.messages == []:
                     t["messages"] = cleaned
-                t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
+                if not t.get("renamed"):
+                    t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
                 t["updated_at"] = now_iso
                 found = True
                 break
@@ -459,6 +543,10 @@ def put_tutor_chat(
         else:
             doc["active_thread_id"] = thread_id
 
+    return _save_chat_doc(db, user, chapter_id, row, doc, subject, now)
+
+
+def _save_chat_doc(db: Session, user: User, chapter_id: int, row, doc: dict, subject: str, now) -> TutorChatResponse:
     active = doc.get("active_thread_id") or ""
     cap_threads(doc, active=active)
 
@@ -539,11 +627,21 @@ def _build_recommended_topics(
                 )
             except Exception:
                 topics = []
-            remaining = [t for t in topics if t.get("key") not in covered]
+            from app.modules.student_learning.topic_progress import (
+                current_topic_key,
+                next_topic_pointer,
+                topic_fraction,
+            )
+
+            # Book order, starting after where the student stopped (not a rotating pick).
+            cur = current_topic_key(topics, list(row.covered_topics or []) if row else [])
+            nxt = next_topic_pointer(topics, covered, cur)
+            remaining = [t for t in topics if topic_fraction(t, covered) < 1.0]
+            if nxt:
+                start = next((i for i, t in enumerate(remaining) if t.get("key") == nxt["topic_key"]), 0)
+                remaining = remaining[start:] + remaining[:start]
             if remaining:
-                offset = (len(covered)) % len(remaining) if covered else 0
-                rotated = remaining[offset:] + remaining[:offset]
-                for topic in rotated[:2]:
+                for topic in remaining[:2]:
                     title = str(topic.get("title") or "").strip()
                     if title:
                         queue.append(
@@ -626,11 +724,35 @@ def get_overview(db: Session, user: User) -> LearningOverviewResponse:
                 st = "in_progress"
                 ch_pct = int(p.progress_pct or 0)
                 topics_total = int(p.topics_total or 0)
-                covered_keys = list(p.covered_topics or [])
-                topics_covered = len(covered_keys)
-                remaining = []  # titles filled lazily only when needed; keep overview light
-                if topics_total and topics_covered and ch_pct == 0:
-                    ch_pct = min(99, int(round(100 * topics_covered / topics_total)))
+                covered_keys = set(p.covered_topics or [])
+                remaining = []
+                topics_covered = 0
+                # Same numbers the chat's "topics left" answer and the checklist use
+                # (the topic list is cached per chapter).
+                try:
+                    from app.modules.student_learning.topic_progress import (
+                        coverage_pct,
+                        list_chapter_topics,
+                        topic_fraction,
+                    )
+
+                    topics = list_chapter_topics(
+                        chapter_id=ch.id,
+                        board=str(getattr(subj.board, "value", subj.board) or ""),
+                        class_level=str(getattr(subj.class_level, "value", subj.class_level) or ""),
+                        subject_name=subj.subject_name,
+                        chapter_name=ch.chapter or "",
+                    )
+                except Exception:
+                    topics = []
+                if topics:
+                    topics_total = len(topics)
+                    done = [t for t in topics if topic_fraction(t, covered_keys) >= 1.0]
+                    topics_covered = len(done)
+                    remaining = [t["title"] for t in topics if t not in done]
+                    ch_pct = coverage_pct(topics, covered_keys, completed=False)
+                elif topics_total:
+                    topics_covered = min(topics_total, len(covered_keys))
             chapter_pct_sum += ch_pct
             chapters_out.append(
                 LearningChapterOut(

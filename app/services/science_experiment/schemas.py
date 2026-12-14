@@ -15,6 +15,10 @@ class SliderSpec(BaseModel):
     step: float = 1
     default: float = 50
     unit: str = ""
+    # Named options for a stepped control (index = value) — shown as buttons, not a slider.
+    choices: list[str] | None = None
+    # Show this control only when another control has one of these values.
+    visibleWhen: dict[str, list[float]] | None = None
 
 
 class ButtonSpec(BaseModel):

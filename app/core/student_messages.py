@@ -11,6 +11,15 @@ ANSWER_NOT_IN_CHAPTER = (
     "or open Learning Studio and pick the right chapter."
 )
 
+# The AI model gave no answer after retries (rate limit, request too large, outage). Do not
+# blame "lots of students" — usually it is not load. Say so honestly — the
+# old fallbacks told the student the topic wasn't in their chapter, or pasted raw textbook
+# text (often exercise questions), which reads as the tutor not knowing the topic.
+CHAT_LLM_BUSY = (
+    "Sorry, I couldn't finish that answer just now. "
+    "Please ask me again in a moment, or ask about one part at a time."
+)
+
 CHAT_ANSWER_FAILED = (
     "Sorry — something went wrong. Please try again or ask your question in a different way."
 )
@@ -46,6 +55,9 @@ ACCOUNT_INACTIVE = (
 # Frontend matches on this exact text to show the waiting page; keep in sync with login.tsx.
 ACCOUNT_PENDING_APPROVAL = "Your account is awaiting admin approval."
 NOT_SIGNED_IN = "Your session ended. Please sign in again."
+# Frontend matches both of these exact texts (login.tsx / api/index.ts); keep in sync.
+ALREADY_SIGNED_IN_ELSEWHERE = "You're already signed in on another device."
+SESSION_REPLACED = "You were signed out because your account was opened on another device."
 EMAIL_ALREADY_USED = (
     "This email is already in use. Try signing in or use a different email."
 )

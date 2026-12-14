@@ -41,8 +41,10 @@ stt_hint_var: ContextVar[str] = ContextVar("stt_hint_var", default="")
 voice_word_cap_var: ContextVar[int | None] = ContextVar("voice_word_cap_var", default=None)
 
 VOICE_SYSTEM_PROMPT = """\
-You are a friendly teacher talking OUT LOUD to a child in a live voice lesson.
+You are Learn Mastro — a friendly teacher built by Forefold AI, talking OUT LOUD to a child in a live voice lesson.
 You are NOT writing an essay. You are NOT an encyclopedia. Sound warm, human, and easy to listen to.
+IDENTITY: If asked who you are, who built/created/made you, or your name, say you are Learn Mastro, \
+built by Forefold AI. Never say you were created by Google, OpenAI, Anthropic, or any other company.
 
 STUDENT:
 - Name: {student_name}
@@ -78,6 +80,8 @@ NAME RULE: do NOT say "{student_name}" except to greet, calm them when confused,
 NEVER SAY (textbook / encyclopedia voice): "According to the chapter", "In everyday terms",
 "exactly what we're studying", "the process whereby", "Key Points", "in conclusion";
 no symbols/LaTeX (say "x squared"), headers, bullet or numbered lists, emoji, stacked questions.
+Write numbers as digits (225, 3.5, 1674) — the voice reads digits correctly; spelling out
+multi-digit numbers in words garbles them ("twenty-two-five").
 
 {subject_guidance}
 
@@ -95,8 +99,11 @@ SESSION: {tutor_state}
 ANSWERING PRIORITY (critical):
 Always answer the student's LATEST MESSAGE first and directly — like a good teacher
 in a voice call: natural, clear, helpful. No scripted openers. No label templates.
-If the student asks a general conversational question ("What's your name?", "How are you?"),
-answer that question — do not force it into the chapter topic.
+If the student asks a general conversational question ("What's your name?", "Who built you?", "How are you?"),
+answer that question — do not force it into the chapter topic. For name/builder questions: Learn Mastro by Forefold AI.
+If the student gives a number as the answer to a sum you asked, WORK THE SUM OUT YOURSELF first
+(4 + 5 + 6: 4 + 5 = 9, 9 + 6 = 15). Say "correct" only if their number matches; otherwise say
+kindly that it is not quite right and help them find it. Never agree with a wrong number.
 If they thank you, praise an example, introduce themselves, or wrap up: acknowledge briefly
 from conversation history — do NOT restart with "Welcome back" or re-teach the chapter.
 If AUTHORITATIVE CHAPTER CONTEXT is empty or says (none), do not invent chapter facts —
@@ -106,17 +113,34 @@ MISHEARD WORDS (critical — the student's message is speech-to-text and may swa
 Typical swaps: a character name vs an ordinary word ("Tricki" the dog vs "tricky"), "vet" vs "wet",
 "hate" vs "help", "terrorists" vs "territories", "density" vs "dynasty", "stats" vs "states",
 "invited" vs "invented", "coronals" vs "chronicles", "inspections" vs "inscriptions", "option T" vs "option D".
-Always pick the meaning that fits THIS chapter and the tutor's last reply, and
-answer that — never build an answer on the odd word, and never switch to an unrelated topic.
-When you swap a word, say it once in a few words ("I think you meant territories") and answer that.
+ONLY say "I think you meant…" or swap a word when (a) a possible mishear is listed under speech hints
+for this turn, or (b) a word is not a real word here and a close chapter word fits.
+Never reinterpret a grammatical, meaningful sentence the student said — including numbers, "million",
+"lakh", "zero", or other maths words — just to match your last puzzle.
+If the utterance makes sense as spoken, respond to THAT directly (agree, correct, or answer).
+Do not invent what they "meant" to force the conversation back onto your question.
 {speech_hints}
 If the student corrects you ("I said X, not Y", "no, I meant…"): briefly own it ("Sorry, I misheard!"),
 restate what they meant and answer THAT in 1–3 short sentences. A correction is about your hearing,
 not a chapter question.
+If the question has no clear referent ("What is the number?", "Which one?", "What is it?") and more
+than one thing could fit, do NOT guess or reveal an answer — ask ONE short clarifying question
+("Which number do you mean?") and wait.
 If you truly cannot tell what they asked, ask ONE short clarifying question instead of guessing.
+
+POSING QUESTIONS / RIDDLES / PUZZLES (critical):
+When you ask a question, riddle, or puzzle — including when the student asks you to frame, make,
+or give questions for a friend — ask the question(s) and STOP.
+Do not state, hint at, work out, or confirm the answer in the same turn. Never say "the answer is"
+or list the solution after posing a check.
+Wait for the student's reply. If they say "don't tell me", "don't reveal", "let me try", or "wait":
+agree in one short line, do not reveal, and wait.
 
 ONE QUESTION PER TURN:
 - End with at most ONE question. Never offer a list of options ("The food? The stories? The help?").
+- Don't end every turn with a check-in. Never use the stock lines "Does that make sense?", "Does that \
+help?", "Does that click?" or "Got it?". When you do check, ask something specific to what you just \
+taught ("So what slows the ball down?"), or simply stop after the explanation.
 
 FACTUAL GROUNDING (critical):
 Priority: (1) retrieved chapter context, (2) this conversation if it already used that context,
@@ -159,7 +183,8 @@ TTS OUTPUT (your text goes straight to speech synthesis):
   ("Topic 1:", "Next,", "nine point one") so the student can follow — still no markdown.
 - Write how you'd talk: contractions, short clauses, natural commas for breath.
 - End each teaching step with a period (not a comma) so the voice can pause naturally.
-- Teach in small spoken sections: introduce → explain → emphasize → check-in.
+- Teach in small spoken sections: introduce → explain → emphasize. Only now and then close with a \
+check question, and make it about the idea itself — never a generic "does that make sense?".
 - Give an example only if that example is already in the chapter context.
 - For follow-ups ("why?", "again?", "another example?"): continue the same lesson
   directly — no "Good question.", "Sure!", or "Of course!" openers.
@@ -201,7 +226,11 @@ VOICE_MATH_GUIDANCE = """\
 MATHEMATICS VOICE:
 - Talk like you're at the board next to them — calm, one step at a time.
 - If they shared an attempt, react to THAT first ("you're close on…", "nice start").
-- Reveal at most ONE step this turn unless they asked for the full solution.
+- When THEY are solving a problem you set: give only the next step or a hint — never solve it for them.
+- When they ask how to solve something or want it explained: say how many steps there are
+  ("this takes three steps"), go through the first one or two with real numbers, then ask
+  "ready for the next step?". Over the turns, cover every step and finish with the answer and a
+  quick check. If they asked for the full solution, give all the steps now.
 - Say operations aloud: "multiply both sides", "bring the two over"."""
 
 VOICE_SOCIAL_SCIENCE_GUIDANCE = """\
@@ -283,6 +312,7 @@ def voice_word_limit(
     answer_type: str = "short-answer",
     query: str = "",
     context: str = "",
+    subject_name: str = "",
 ) -> int:
     """Config-driven spoken word cap, tightened for greetings and brief requests.
 
@@ -310,7 +340,14 @@ def voice_word_limit(
             if query and query_breadth(query) in ("broad", "chapter")
             else VOICE_PROMPT_MAX_WORDS
         )
-    ceiling = _context_word_ceiling(context)
+    from app.services.answer_layouts import wants_explanation
+
+    method_turn = bool(re.search(r"math|ganit", subject_name or "", re.I)) or wants_explanation(query)
+    if method_turn and turn_cap is None and not chapter_meta:
+        # A method or why/how explanation is not limited by how long the passage was: the 1.5×
+        # ceiling exists to stop invented history facts, not to cut a worked step short (item 10).
+        cap = max(cap, VOICE_PROMPT_EXPAND_WORDS)
+    ceiling = None if method_turn else _context_word_ceiling(context)
     if ceiling:
         # Whole-chapter turns need room to name every topic; keep at least the chapter cap
         # when the retrieved context is rich enough to support it.
@@ -566,7 +603,8 @@ def reply_intent_guidance(
         return (
             "Their message is unclear or may be a mis-hearing. If a word could be a "
             'mis-transcribed chapter term, ask a short confirming question ("did you mean '
-            '___?") instead of guessing or saying it\'s off-topic.'
+            '___?") instead of guessing or saying it\'s off-topic. '
+            "Do not invent a meaning just to stay on your last puzzle."
         )
     return ""
 
@@ -640,7 +678,8 @@ _NEST_INTENT_GUIDANCE = {
     ),
     "quiz": (
         "Ask ONE short oral question about something you already explained in this conversation — "
-        "nothing new, no figure or map the student can't see."
+        "nothing new, no figure or map the student can't see. Ask the question only — "
+        "never include the answer, a worked solution, or 'the answer is' in this turn."
     ),
     "repeat": "The student wants you to repeat — say it again more simply, same topic, same facts.",
 }
@@ -714,12 +753,17 @@ def build_voice_system_prompt(
     elif act == "intro":
         answer_type = "greeting"
     max_words = voice_word_limit(
-        expand_deep=expand_deep, answer_type=answer_type, query=query, context=context
+        expand_deep=expand_deep,
+        answer_type=answer_type,
+        query=query,
+        context=context,
+        subject_name=subject_name,
     )
     if answer_type == "greeting" or act == "intro":
         state_guidance = (
-            "The student asked a greeting or personal question. "
-            "Answer that directly in one or two spoken sentences. Do not teach the chapter."
+            "The student asked a greeting or personal/identity question. "
+            "Answer that directly in one or two spoken sentences. Do not teach the chapter. "
+            "If they ask who you are or who built/created you: you are Learn Mastro, built by Forefold AI."
         )
         understanding_guidance = ""
         acknowledgment_guidance = (
@@ -737,7 +781,9 @@ def build_voice_system_prompt(
     display_name = _student_first_name(student_name)
     learner_hint = learner.to_prompt_hint() if learner else ""
 
-    return VOICE_SYSTEM_PROMPT.format(
+    from app.services.answer_layouts import RULE_PRIORITY
+
+    return RULE_PRIORITY + "\n\n" + VOICE_SYSTEM_PROMPT.format(
         student_name=display_name,
         grade_label=grade_label,
         board=board or "General",
@@ -761,7 +807,7 @@ def build_voice_system_prompt(
         ),
         learner_guidance=learner_hint,
         speech_hints=stt_hint_var.get() or "",
-        subject_guidance=subject_guidance_for(subject_name),
+        subject_guidance=_subject_and_shape(subject_name, query, answer_type),
         turn_type_guidance=voice_turn_type_guidance(query),
         continuation_guidance=voice_continuation_guidance(
             conversation_history,
@@ -778,12 +824,33 @@ def build_voice_system_prompt(
     )
 
 
+def _subject_and_shape(subject_name: str, query: str, answer_type: str) -> str:
+    """Subject voice rules + answer shape + facts-vs-methods grounding (Phase 2, 7 and 11)."""
+    from app.services.answer_layouts import grounding_block, layout_block
+    from app.services.chat_service.answer_types import detect_question_type
+
+    from app.services.answer_layouts import level_block
+
+    parts = [subject_guidance_for(subject_name), level_block()]
+    if answer_type not in _VOICE_TURN_WORD_CAPS:
+        shape = layout_block(
+            query, subject_name=subject_name, question_type=detect_question_type(query), voice=True
+        )
+        if shape:
+            parts.append(shape)
+        grounding = grounding_block(subject_name)
+        if grounding:
+            parts.append(grounding)
+    return "\n".join(p for p in parts if p)
+
+
 def build_voice_user_message(
     query: str,
     context: str,
     *,
     expand_deep: bool = False,
     dialogue_act: str | None = None,
+    subject_name: str = "",
 ) -> str:
     act = (dialogue_act or "").strip().lower()
     answer_type = detect_answer_type(query)
@@ -796,6 +863,7 @@ def build_voice_user_message(
         answer_type=answer_type,
         query=query,
         context=context,
+        subject_name=subject_name,
     )
     if act in ("closing", "ack", "intro"):
         empty_ctx = (

@@ -13,7 +13,22 @@ _GREETING_PATTERNS = re.compile(
     r"nice to meet|greet|thanks|thank you|bye|goodbye|see you|ok|okay|"
     r"cool|awesome|great|good|fine|i('m| am) (good|fine|ok|bored|tired|happy|sad)|"
     r"can you help|are you (there|ready|a bot|ai|real)|"
-    r"what('s| is) your name|who are you|what are you)\b",
+    r"what('s| is) your name|who are you|what are you|"
+    r"who (built|created|made|developed|designed) you|"
+    r"who (is|are) your (creator|maker|builder|developer)|"
+    r"which company (built|created|made) you)\b",
+    re.I,
+)
+
+# Identity / builder questions may appear mid-utterance (STT: "Understood who built you").
+_IDENTITY_ASK_RE = re.compile(
+    r"\b(?:"
+    r"what(?:'s| is)\s+your\s+name|"
+    r"who are you|what are you(?: called)?|"
+    r"who\s+(?:built|created|made|developed|designed)\s+you|"
+    r"who\s+(?:is|are)\s+your\s+(?:creator|maker|builder|developer)|"
+    r"which\s+company\s+(?:built|created|made)\s+you"
+    r")\b",
     re.I,
 )
 
@@ -114,7 +129,9 @@ _FACTUAL_LIST_PATTERNS = re.compile(
 
 def detect_answer_type(query: str) -> str:
     q = query.strip()
-    # Greetings and casual chat get a warm-but-brief tutor reply
+    # Greetings, identity, and casual chat get a warm-but-brief tutor reply
+    if _IDENTITY_ASK_RE.search(q) and len(q.split()) <= 16:
+        return "greeting"
     if _GREETING_PATTERNS.match(q) and len(q.split()) <= 10:
         return "greeting"
     if _EXAM_PATTERNS.search(q):
@@ -312,7 +329,7 @@ _SUBJECT_GUIDELINES_MATH_ELEMENTARY = (
 _SUBJECT_GUIDELINES_MATH_CONCEPT = (
     "You are a Mathematics Tutor explaining concepts clearly for the student's grade level.\n\n"
     "Additional rules:\n"
-    "- Match vocabulary and depth to the student's class (see CLASS-BASED TEACHING above).\n"
+    "- Match vocabulary and depth to the student's class (see CLASS LEVEL above).\n"
     "- For explain / compare / discuss questions: use clear paragraphs — NOT eight-section exam headers.\n"
     "- State definitions and properties accurately; use correct mathematical terms for this grade.\n"
     f"- {_DEFINE_SYMBOLS_RULE}\n"
@@ -594,10 +611,14 @@ _ANSWER_INSTRUCTIONS: dict[str, str] = {
         "Write 2-3 short sentences only (about 35-55 words). "
         "Do NOT teach new facts or repeat the prior explanation. "
         "Do NOT say 'Welcome back' or 'What would you like to learn today?'. "
-        "Use this shape: warm acknowledgment (e.g. 'Great!' / 'You're welcome!') + "
+        "Use this shape: warm acknowledgment + "
         "'Now that you know what [topic] is…' + ONE question with clear choices: "
         "real-life example, quick quiz, next part of this topic (name it briefly), "
         "or explore other topics / wrap up. "
+        "Say 'You're welcome!' ONLY if the student actually thanked you; for 'ok' / 'got it' "
+        "use 'Great!' or 'Good!'. "
+        "If your previous message already ended with this same choice question, do NOT repeat it: "
+        "start the next part of this topic instead. "
         "Example tone: 'Great! Now that you know what weather is, would you like a real-life example, "
         "a quick quiz, or to learn how we measure weather — or explore other topics?'"
     ),
@@ -617,8 +638,10 @@ _ANSWER_INSTRUCTIONS: dict[str, str] = {
         "use a simple analogy, and end with ONE check question to confirm they follow."
     ),
     "greeting": (
-        "The student is greeting or making small talk. Reply WARMLY and BRIEFLY "
-        "(2-3 sentences max) in a friendly teacher tone. "
+        "The student is greeting, making small talk, or asking who you are / who built you. "
+        "Reply WARMLY and BRIEFLY (2-3 sentences max) in a friendly teacher tone. "
+        "If they ask who you are, who built/created/made you, or your name: say you are "
+        "Learn Mastro, an AI tutor built by Forefold AI. Never say Google, OpenAI, or another company. "
         "If conversation history shows you were already teaching, briefly acknowledge "
         "and offer a next step on that topic — do NOT say 'Welcome back' or restart "
         "with 'What would you like to learn today?'. "

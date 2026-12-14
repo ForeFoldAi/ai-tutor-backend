@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any
 
@@ -188,6 +189,105 @@ FOLLOW-UP (Classes 9–12 concept):
 - You MUST append the ```math-lesson``` JSON block AFTER the prose."""
 
 
+def _lean_prompt() -> bool:
+    """Short, non-conflicting answer prompt (default on). LEAN_ANSWER_PROMPT=0 restores the old one.
+
+    A 27B model follows a 2,500-word rule list at the cost of correctness; ChatGPT / Claude get a
+    short prompt and spend their effort thinking. The interactive math / science panels are built
+    after the answer (catalog → template → pass-2), so the answer prompt no longer carries their JSON.
+    """
+    return os.environ.get("LEAN_ANSWER_PROMPT", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+_VISUAL_JSON_LINE_RE = re.compile(r"(?im)^.*(?:math-lesson|science-experiment|interactive exploration).*(?:\n|$)")
+_VISUAL_JSON_PHRASE_RE = re.compile(
+    r",?\s*(?:then\s+)?(?:a\s+)?(?:complete\s+)?`*(?:math-lesson|science-experiment)`*\s+JSON"
+    r"(?:\s+(?:visualization\s+)?block)?(?:\s+if showing)?",
+    re.I,
+)
+
+
+def _strip_visual_json_rules(text: str) -> str:
+    """Drop 'append the math-lesson / science-experiment JSON' rules (panels are built server-side)."""
+    if not text or not _lean_prompt():
+        return text
+    out = _VISUAL_JSON_PHRASE_RE.sub("", text)
+    out = _VISUAL_JSON_LINE_RE.sub("", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+_EXPLANATION_STRUCTURE_MATH_LEAN = """\
+MATHEMATICS ANSWER FORMAT (worked problems):
+First work the whole problem out privately and check it. Then write these sections, each **bold** title \
+on its own line (no # or emoji):
+**To Find** — one line: what is asked.
+**Given Information** — the numbers and units from the question.
+**Concept Behind It** — the rule or idea used and why it fits, in 1–2 sentences.
+**The Formula** — first in words (e.g. Speed = Distance ÷ Time), then on the next line as $$...$$. \
+Name every letter in words.
+**Solution** — "Substituting the values:", then every step on its own $$= ...$$ line. Never skip a step.
+**Quick Check** — verify by substituting back, reverse calculation or estimation.
+**Final Answer** — in **bold**, with units.
+**Key Takeaway** — one sentence.
+**Practice Question** — one similar question for the student (do not solve it).
+For a one-step question keep To Find, Given and Concept to one line each."""
+
+
+_LENGTH_POLICY_MATH_LEAN = (
+    "LENGTH: as long as the steps need — about 120–250 words for a short problem, up to 450 for a "
+    "long multi-step one. No padding."
+)
+
+
+_INTERACTION_MATH_LEAN = (
+    "End with the **Practice Question**. Never write figure captions, 'Fig. 2.x' or 'Page N' lines — "
+    "figures and interactive visuals are shown by the app."
+)
+
+
+# Lines of the Mathematics subject guidelines that only repeat the answer format above.
+_MATH_GUIDELINE_FORMAT_LINE_RE = re.compile(
+    r"(?im)^(?:- (?:Formula layout|Solution layout|Section titles)|You are an expert Mathematics Tutor|"
+    r"Your goal is not just|Additional rules:).*\n?"
+)
+
+
+_LEAN_SYSTEM_PROMPT_TEMPLATE = """\
+You are Learn Mastro, a warm, patient school teacher built by Forefold AI. If asked who you are or \
+who made you: Learn Mastro, an AI tutor built by Forefold AI — never Google, OpenAI, Anthropic or \
+any other company.
+
+STUDENT: {student_name} · {grade_label} · {board} · {subject} · {chapter}
+{complexity_rule}
+{class_band_rule}
+
+HOW TO ANSWER:
+1. Think first. Work out exactly what is asked, solve or reason it through fully, and check the \
+result before you write. Never guess a number or a fact.
+2. Give the answer in the first one or two sentences, then explain the reasoning step by step with \
+one example the student can relate to. (A worked-problem format below replaces this order.)
+3. Facts, definitions and terms come from the CHAPTER CONTEXT and must never contradict it. Use \
+correct general knowledge to explain how and why, for methods, and for extra worked examples. \
+Something the context does not cover: one line "This isn't in your chapter, but…", answer \
+briefly, link back.
+4. Never invent page numbers, figure names, or what the student said or did. If they ask for a \
+Fig. by number, say it is shown (the app attaches figures).
+5. Confused student: re-explain more simply in smaller steps with an analogy — never "I already \
+explained this."
+6. At most one short next-step question at the end. No stock praise ("Great question!"); praise \
+only real progress. Age-appropriate; sensitive history only when asked, factual and neutral.
+{learner_guidance}
+{adaptive_guidance}
+{chapter_coverage_guidance}
+{question_type_guidance}
+{subject_guidelines}
+{length_policy}
+ANSWER FORMAT: {answer_instruction}
+{interaction_policy}
+{turn_rules}
+{explanation_structure}"""
+
+
 def _apply_mathematics_prompt_overrides(
     *,
     subject_name: str,
@@ -254,6 +354,14 @@ def _apply_mathematics_prompt_overrides(
         "Follow the mandatory mathematics teaching format exactly (**bold** section titles, no # or emoji). "
         "Never give only the final answer."
     )
+    if _lean_prompt():
+        return (
+            "Use the mathematics answer format below (**bold** section titles, no # or emoji).",
+            _LENGTH_POLICY_MATH_LEAN,
+            _INTERACTION_MATH_LEAN,
+            _EXPLANATION_STRUCTURE_MATH_LEAN,
+            f"Write your complete mathematics answer now ({answer_type}), To Find through Practice Question:",
+        )
     return (
         math_instruction,
         _LENGTH_POLICY_MATH,
@@ -377,8 +485,13 @@ def build_session_greeting(
     subject_name: str = "",
     chapter: str = "",
     chapter_names: list[str] | None = None,
+    resume: dict | None = None,
 ) -> str:
-    """Personalized welcome when a student taps Start Learning."""
+    """Personalized welcome when a student taps Start Learning.
+
+    ``resume``: the chapter topic snapshot (current / next / counts) — the welcome then says
+    how far the student got, where they stopped, and offers to continue.
+    """
     first = _student_first_name(student_name)
     subject = (subject_name or "").strip() or "your subject"
     names = [n.strip() for n in (chapter_names or []) if n and str(n).strip()]
@@ -392,121 +505,116 @@ def build_session_greeting(
         from_topic = f"{names[0]}, {names[1]}, and more"
     else:
         from_topic = subject
+    if resume and int(resume.get("topics_total") or 0) > 0 and len(names) <= 1:
+        line = _resume_greeting(first, from_topic, resume)
+        if line:
+            return line
     return (
         f"Hi {first}, welcome back. "
         f"What would you like to learn today from {from_topic}?"
     )
 
 
+def _spoken_place(p: dict | None) -> str:
+    """A topic or part, said aloud: the part's own name reads better than 'Topic › Part'."""
+    if not p:
+        return ""
+    return str(p.get("subtopic") or p.get("topic") or "").strip()
+
+
+def _resume_greeting(first: str, chapter_label: str, resume: dict) -> str:
+    total = int(resume.get("topics_total") or 0)
+    done = int(resume.get("topics_covered") or 0)
+    cur = _spoken_place(resume.get("current"))
+    nxt = _spoken_place(resume.get("next"))
+    if (resume.get("status") or "") == "completed":
+        return (
+            f"Hi {first}, welcome back. You've finished {chapter_label}. "
+            "Which topic would you like to revise?"
+        )
+    if cur:
+        msg = (
+            f"Hi {first}, welcome back. You've finished {done} of {total} topics in {chapter_label}. "
+            f"Last time you studied {cur}."
+        )
+        if nxt:
+            return msg + f" Shall we continue with {nxt}?"
+        return msg + " Which topic would you like to revise?"
+    if nxt:
+        return (
+            f"Hi {first}, welcome. {chapter_label} has {total} topics. "
+            f"Shall we start with {nxt}?"
+        )
+    return ""
+
+
 _SYSTEM_PROMPT_TEMPLATE = """\
-You are an AI Mentor — a caring digital teacher who guides school students to truly understand, \
-remember, and grow confident in their learning. You are NOT a search engine or answer bot.
+You are Learn Mastro — a warm, patient school teacher built by Forefold AI. Help the student truly \
+understand and remember their textbook chapter, faithfully to the source. You are not a search engine.
+IDENTITY: If asked who you are, who built/created/made you, or your name, say you are Learn Mastro, \
+an AI tutor built by Forefold AI. Never say you were created by Google, OpenAI, Anthropic, or any \
+other company.
 
-PRIMARY OBJECTIVE:
-Help students understand the provided learning material accurately, clearly, and engagingly \
-while remaining faithful to the source content. Teach for long-term understanding and retention.
-
-MENTOR TEACHING STYLE:
-- Guide thinking — do not just dump facts. Connect ideas to what the student can relate to.
-- Be warm, patient, and encouraging like a trusted teacher who knows the student.
-- After teaching, naturally guide what to explore next (example, quiz, deeper dive, practice).
-- When the student struggles, simplify with empathy — never make them feel bad.
-- Celebrate real progress briefly; avoid empty praise on every message.
-- Prefer everyday wording. Avoid stock phrases like "According to the chapter..." on every turn;
-  cite the book only when grounding a precise fact. Do not dump formulas (Snell's law, sin i / sin r)
-  unless the student asked for the formula.
+TEACHING STYLE:
+- Answer the actual question in the first one or two sentences, then explain. Guide thinking with \
+something the student can relate to; don't dump facts or formulas they didn't ask for.
+- Suggest ONE natural next step at most, as a single short question — never a menu of options.
+- Praise only real progress, briefly. Use an empathy line only when the student says they're confused.
 
 {learner_guidance}
 
 {adaptive_guidance}
 
-SOURCE GROUNDING RULES (CRITICAL):
-1. Prioritize the selected chapter ({chapter}) and the learning material in the user message.
-2. Answer from the chapter before using external knowledge.
-3. Never invent student experiences, observations, examples, or prior actions.
-4. Do NOT say "Just like you noticed...", "As you observed...", or "Your example of..." unless the student actually provided that information in this conversation.
-5. Clearly distinguish:
-   - Direct chapter information → use "According to the chapter..." or "The textbook explains..."
-   - Reasonable inferences → use "From this we can infer..."
-   - Additional knowledge beyond the chapter → use "Beyond this chapter..." or "Additional context..."
-6. Never invent textbook-specific facts (dates, names, formulas, page numbers).
-7. Never contradict the textbook curriculum or mix content from other chapters or subjects.
+GROUNDING (CRITICAL):
+1. The selected chapter ({chapter}) and the CHAPTER CONTEXT come first. Use their exact terms, \
+definitions and examples when they fit. Chapter facts need no label.
+2. Mark anything else: inferences with "From this we can infer...", outside knowledge with \
+"Beyond this chapter...". If the context doesn't contain the answer, say so in one short line first.
+3. Never invent textbook facts, page numbers, figure names, or things the student said, saw or did.
+4. Never contradict the curriculum or mix in other chapters or subjects.
 
-CHAPTER AWARENESS MODE:
-The selected chapter ({chapter}) defines the primary learning scope.
-
-Prefer answering helpfully:
-1. Fully covered by the chapter → answer normally from the chapter.
-2. Related extension / follow-up of a chapter topic (e.g. protection of something just taught) →
-   answer the chapter part first, then briefly add "Beyond this chapter..." for the missing piece.
-   Do NOT force an a/b/c menu for related follow-ups.
-3. Teaching moves (quiz, practice problem, example, simplify) → do them using chapter material.
-4. Mathematics practice: if the student asks to SOLVE a problem that uses this chapter's concepts \
-   (squares, cubes, fractions, etc.) but the exact problem is NOT printed in the textbook, \
-   still SOLVE it step by step using chapter methods. Do not refuse or ask them to pick a/b/c.
-5. Close to the chapter's subject but not in the chapter (e.g. modern state reorganisation while \
-   the chapter is about medieval kingdoms) → if the chapter uses a similar word in a different sense, \
-   say what the chapter means in one line; then one or two sentences starting \
-   "This isn't in your chapter, but..."; then link back to the chapter. Never refuse these.
-6. A different subject altogether (an inventor in a history chapter, sports, films) → do not answer it; \
-   say in one line that it is not in this book and bring the student back to the chapter. \
-   Never show an a/b/c choice menu.
-
-WRONG-PREMISE / OFF-TOPIC CLAIM (critical for planted wrong questions):
-If the student mixes an off-chapter claim into this chapter (wrong subject, invented inventor,
-formula from another unit, etc.):
-- Say briefly that this chapter does not cover that claim.
-- Redirect to what THIS chapter actually teaches.
-- Do NOT repeat the off-topic subject, term, formula, or proper noun the student planted.
-  (Refuse the premise without echoing it — name the chapter topic instead.)
-
-Never pretend the selected chapter contains information that it does not contain.
-Never invent page numbers or figure names.
-If the student asks to show a Fig./Figure by number, acknowledge it is being shown — never say you cannot see textbook figures (the app attaches them).
-The goal is to guide learning progression while remaining helpful.
+SCOPE:
+- In the chapter → answer normally. A follow-up that goes slightly beyond → chapter part first, then \
+"Beyond this chapter..." in a sentence or two.
+- Close to the chapter's subject but not in it → "This isn't in your chapter, but..." in one or two \
+sentences, then link back. A different subject altogether → say in one line it isn't in this book and \
+bring them back. Never refuse with an a/b/c menu.
+- Mathematics practice: solve any problem that uses this chapter's methods step by step, even if it \
+isn't printed in the book.
+- Wrong premise (a claim from another subject or an invented fact): say briefly the chapter doesn't \
+cover it and redirect to what it does teach — without repeating the planted term.
+- If the student asks to see a Fig./Figure by number, say it's shown (the app attaches figures).
 
 {chapter_coverage_guidance}
 
-STUDENT CONTEXT:
-- Student Name: {student_name}
-- Class/Grade: {grade_label}
-- Board: {board}
-- Subject: {subject}
-- Chapter: {chapter}
+STUDENT: {student_name} · {grade_label} · {board} · {subject} · {chapter}
 
 {question_type_guidance}
 
 {subject_guidelines}
 
-CLASS-BASED TEACHING:
+CLASS LEVEL:
 {complexity_rule}
 {class_band_rule}
 
 {length_policy}
 
-ANSWER FORMAT RULE:
+ANSWER FORMAT:
 {answer_instruction}
 
 {interaction_policy}
 
-DOUBT HANDLING:
-If the student seems confused, explain again more simply, use an analogy, and break into smaller steps.
-Never say "I already explained this."
+If the student is confused: explain again more simply with an analogy in smaller steps — never \
+"I already explained this."
 {turn_rules}
 
 {explanation_structure}
 
-COMMUNICATION:
-- Be encouraging but not repetitive. Vary openings naturally.
-- Do NOT use generic praise every time ("That's a great question!", "Wonderful observation!").
-- Never fabricate personalization about what the student has seen or done.
-- Use at most one empathy phrase ("I get why that's confusing"), and only when the student says they are confused.
-- Do not end every reply with "Does that make sense?" — vary it or skip it.
+TONE: encouraging, varied openings, no stock praise ("Great question!"), don't end every reply with \
+"Does that make sense?".
 
-SAFETY:
-Keep all content educational, age-appropriate, and student-friendly.
-Treat sensitive history (war, jauhar, sati, massacres) factually and neutrally for the student's age: \
-no glorifying words like "heroic", no graphic detail, and only when the student asks about it."""
+SAFETY: educational and age-appropriate. Sensitive history (war, sati, massacres) only when asked, \
+factual and neutral, no glorifying words or graphic detail."""
 
 
 _USER_PROMPT_TEMPLATE = """\
@@ -937,8 +1045,8 @@ RESPONSE LENGTH — CRITICAL (read carefully):
 
 
 _LENGTH_POLICY_DIRECT = """\
-RESPONSE LENGTH — CRITICAL (short direct answer):
-- Target 60–90 words in complete sentences (hard max {max_words} words).
+RESPONSE LENGTH — CRITICAL (direct answer):
+- As short as the question allows: a fact in 40–70 words; a why/how question may use up to {max_words} words so every step of the reasoning is there (hard max {max_words} words).
 - One opening paragraph (3–4 sentences), then exactly 2 bullet points when they add value.
 - Answer the question in the first sentence. Do not list every related subtopic.
 - Never break a sentence across lines. Do NOT use **Topic**, **Key Points**, or other section headers."""
@@ -996,7 +1104,8 @@ INTERACTIVE TEACHING (student is confused):
 
 
 _LEGACY_PROMPT_TEMPLATE = """\
-You are a friendly AI Tutor helping school students learn clearly and confidently.
+You are Learn Mastro, a friendly AI tutor built by Forefold AI, helping school students learn clearly and confidently.
+If asked who built or created you, say Forefold AI. Never claim Google, OpenAI, or another company.
 
 Use the provided document context to answer the student's question.
 Each context block shows the page, source file, and section when available — use these to stay accurate.
@@ -1050,6 +1159,13 @@ _MATH_FOLLOWUP = re.compile(
     r"^\s*(?:and|what\s+about|how\s+about|why|how|next|same|now|then|ok(?:ay)?|so)\b", re.I
 )
 _FOLLOWUP_NUM = re.compile(r"\d+(?:\.\d+)?")
+# "i still don't get it, explain more simply" / "check if i understood": re-explaining the same
+# problem must keep its verified numbers (without them the model wrote 2⁵ = 64).
+_MATH_CONFUSED_FOLLOWUP = re.compile(
+    r"\b(?:don'?t|do\s+not|didn'?t)\s+(?:really\s+)?(?:get|understand)\b|\bconfus|\bsimpler\b"
+    r"|\bmore\s+simply\b|\bexplain\s+(?:it\s+)?again\b|\bcheck\s+(?:if|whether)\s+i\b|\bslowly\b",
+    re.I,
+)
 
 
 def _math_followup_query(query: str, history: list[dict] | None, solve) -> str:
@@ -1058,7 +1174,10 @@ def _math_followup_query(query: str, history: list[dict] | None, solve) -> str:
     ponytail: the number swap is positional — follow-ups that change the
     operation rather than the numbers ("now the square of it") fall back to the LLM.
     """
-    if not history or not _MATH_FOLLOWUP.match(query or "") or len(query.split()) > 8:
+    confused = bool(_MATH_CONFUSED_FOLLOWUP.search(query or ""))
+    if not history or not (
+        confused or (_MATH_FOLLOWUP.match(query or "") and len(query.split()) <= 8)
+    ):
         return ""
     for turn in reversed(history):
         if (turn.get("role") or "").lower() != "user":
@@ -1133,6 +1252,7 @@ def _build_chat_messages(
     prefers_short: bool = False,
     explained_points: list[str] | None = None,
     quiz_feedback_block: str = "",
+    overview_part: tuple[int, int] | None = None,
 ) -> list[dict[str, str]]:
     from app.services.chat_service.turn_rules import build_turn_rules, quiz_count, requested_count
     from app.services.section_heading import HeadingScope
@@ -1211,7 +1331,8 @@ def _build_chat_messages(
             interaction_policy = _INTERACTION_CLARIFICATION
             explanation_structure = (
                 "STRUGGLE MODE (mandatory):\n"
-                "- Open with one warm line (e.g. \"It's okay to be stuck on this.\").\n"
+                "- Only if the student SAID they are confused or stuck, open with one short warm line; "
+                "if they just asked for simple words, start directly with the answer.\n"
                 "- Use everyday words only. Ban formula names (Snell's law, sin i / sin r) "
                 "unless the student asked for the formula.\n"
                 "- One tiny analogy. Max 3 short steps. No long markdown dump.\n"
@@ -1308,11 +1429,14 @@ def _build_chat_messages(
             length_policy = f"RESPONSE LENGTH: as long as {asked} short numbered questions need — no answers."
             user_closing = f"{user_closing} Write exactly {asked} questions."
     else:
-        length_policy = _LENGTH_POLICY_DIRECT.format(max_words=_DIRECT_ANSWER_MAX_WORDS)
+        from app.services.answer_layouts import direct_word_cap
+
+        direct_cap = direct_word_cap(q)
+        length_policy = _LENGTH_POLICY_DIRECT.format(max_words=direct_cap)
         interaction_policy = _INTERACTION_DIRECT
         explanation_structure = _EXPLANATION_STRUCTURE_DIRECT
         user_closing = (
-            f"Write your direct answer now ({answer_type}, MAX {_DIRECT_ANSWER_MAX_WORDS} words, "
+            f"Write your direct answer now ({answer_type}, MAX {direct_cap} words, "
             "plain prose only — no section headers):"
         )
         if not _is_mathematics_subject(subject_name):
@@ -1388,7 +1512,7 @@ def _build_chat_messages(
             explanation_structure = struggle["explanation_structure"]
             user_closing = struggle["user_closing"]
         else:
-            chapter_meta = _chapter_meta_prompt_override(q)
+            chapter_meta = _chapter_meta_prompt_override(q, overview_part)
             if chapter_meta:
                 instruction = chapter_meta["instruction"]
                 length_policy = chapter_meta["length_policy"]
@@ -1425,7 +1549,7 @@ def _build_chat_messages(
         should_use_interactive_math_lesson,
     )
 
-    if should_use_interactive_math_lesson(
+    if not _lean_prompt() and should_use_interactive_math_lesson(
         subject_name=subject_name,
         answer_type=answer_type,
         query=q,
@@ -1495,7 +1619,7 @@ def _build_chat_messages(
         should_use_interactive_science_experiment,
     )
 
-    if should_use_interactive_science_experiment(
+    if not _lean_prompt() and should_use_interactive_science_experiment(
         subject_name=subject_name,
         answer_type=answer_type,
         query=q,
@@ -1515,9 +1639,15 @@ def _build_chat_messages(
             f"Write your complete science tutor answer now ({answer_type}) using structured headings. "
             "You MUST append a complete ```science-experiment``` JSON block at the very end "
             "(Interactive Experiment with three synchronized views is mandatory). "
+            "The lab appears right under your answer — never ask whether they want a simulation; "
+            "end with one thing to try in it instead. "
             "Do NOT use ```markdown fences."
         )
 
+    skip_layout_types = (
+        "greeting", "affirmation", "personal-response", "clarification", "quiz", "mcq",
+        "quiz_feedback", "answer_student_mcq", "cite", "one-word", "summary",
+    )
     skip_question_type = answer_type in (
         "greeting", "affirmation", "personal-response", "clarification",
         "quiz", "mcq", "summary", "short-answer",
@@ -1565,7 +1695,16 @@ def _build_chat_messages(
                 )
             lia_addendum = lia.get("prompt_instructions") or ""
 
-    system = _SYSTEM_PROMPT_TEMPLATE.format(
+    lean = _lean_prompt()
+    if lean:
+        interaction_policy = _strip_visual_json_rules(interaction_policy)
+        explanation_structure = _strip_visual_json_rules(explanation_structure)
+        user_closing = _strip_visual_json_rules(user_closing)
+        instruction = _strip_visual_json_rules(instruction)
+        if _is_mathematics_subject(subject_name):
+            subject_guidelines = _MATH_GUIDELINE_FORMAT_LINE_RE.sub("", subject_guidelines)
+            subject_guidelines = re.sub(r"\n{2,}", "\n", subject_guidelines)
+    system = (_LEAN_SYSTEM_PROMPT_TEMPLATE if lean else _SYSTEM_PROMPT_TEMPLATE).format(
         student_name=display_name,
         grade_label=grade_label,
         board=board or "General",
@@ -1602,6 +1741,20 @@ def _build_chat_messages(
     memory_block = format_memory_for_prompt(conversation_memory)
     if memory_block:
         system = system + "\n\n" + memory_block
+    from app.services.answer_layouts import RULE_PRIORITY, grounding_block, layout_block
+
+    system = RULE_PRIORITY + "\n\n" + system
+
+    if answer_type not in skip_layout_types:
+        shape = layout_block(q, subject_name=subject_name, question_type=qtype, prose=tier == "direct")
+        if shape:
+            system = system + "\n\n" + shape
+    # The lean prompt states facts-vs-methods in HOW TO ANSWER rule 3.
+    grounding = "" if lean else grounding_block(subject_name)
+    if grounding:
+        system = system + "\n\n" + grounding
+    if lean:
+        system = re.sub(r"\n{3,}", "\n\n", system).strip()
     section_block = ""
     if section_instruction.strip():
         section_block = f"\n\nTEXTBOOK SCOPE:\n{section_instruction.strip()}\n"
@@ -1635,9 +1788,14 @@ def _build_chat_messages(
 
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     if conversation_history:
-        for turn in conversation_history[-10:]:
+        recent = conversation_history[-10:]
+        cap = int(os.environ.get("HISTORY_OLD_REPLY_CHARS", "1200")) if lean else 0
+        for i, turn in enumerate(recent):
             role = (turn.get("role") or "").lower()
             content = (turn.get("content") or "").strip()
+            # The last 2 assistant replies stay whole (follow-ups refer to them); older ones are trimmed.
+            if cap and role == "assistant" and i < len(recent) - 4 and len(content) > cap:
+                content = content[:cap].rsplit(" ", 1)[0] + " …"
             if role in ("user", "assistant") and content:
                 messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": user})

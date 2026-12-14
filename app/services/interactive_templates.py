@@ -190,13 +190,13 @@ def _extract_science(t: str) -> tuple[str | None, dict[str, float], str]:
     # Healthy habits (food/exercise) ≠ disease-spread lab — only match spread when clearly about germs/transmission
     health_habits = re.search(
         r"\b(stay\s+healthy|keep\s+\w+\s+healthy|nutritious|nutrition|balanced\s+diet|"
-        r"healthy\s+(?:food|habit|lifestyle)|clean\s+water|exercise|"
+        r"healthy\s+(?:food|habit|lifestyle)|clean\s+water|(?:physical|regular|daily)\s+exercise|exercise\s+(?:daily|regularly|keeps)|"
         r"(?:body|we|you)\s+need\s+to\s+stay\s+healthy|what\s+(?:does|do)\s+(?:our|the|my|your)?\s*body\s+need)\b",
         t,
         re.I,
     )
     disease_spread = re.search(
-        r"\b(transmission|germs?\b|pathogen|wash\s+(?:my\s+)?hands?|"
+        r"\b(transmission|germs?\b|pathogen|"
         r"spread\s+(?:of\s+)?(?:disease|infection|illness|germs?)|"
         r"how\s+(?:do\s+)?(?:germs|diseases?)\s+spread|airborne|vector-borne|contagious)\b",
         t,

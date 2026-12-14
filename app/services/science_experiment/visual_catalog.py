@@ -443,24 +443,36 @@ def motion_grapher(cl: str) -> dict:
 
 
 def light_optics(cl: str) -> dict:
+    # "setup" is a named choice (rendered as buttons, not a number slider); each other
+    # slider only shows for the setups it applies to.
     return _exp(
         "light-optics-bench",
-        "Light: reflection & refraction",
-        "Drag the angle and see reflected / refracted rays.",
+        "Light: mirrors, glass and lenses",
+        "Pick a setup and move the sliders — the rays redraw as you go.",
         cl,
         subject="physics",
         kind="experiment",
         sliders=[
-            {"id": "angle", "label": "Incident angle", "min": 5, "max": 80, "step": 1, "default": 40, "unit": "°"},
-            {"id": "mode", "label": "Mode (0=mirror,1=lens)", "min": 0, "max": 1, "step": 1, "default": 0, "unit": ""},
+            {"id": "setup", "label": "Setup", "min": 0, "max": 2, "step": 1, "default": 0, "unit": "",
+             "choices": ["Plane mirror", "Glass block", "Convex lens"]},
+            {"id": "angle", "label": "Angle of incidence", "min": 5, "max": 80, "step": 1, "default": 40, "unit": "°",
+             "visibleWhen": {"setup": [0, 1]}},
+            {"id": "object_distance", "label": "Object distance", "min": 4, "max": 60, "step": 1, "default": 30, "unit": "cm",
+             "visibleWhen": {"setup": [2]}},
+            {"id": "focal_length", "label": "Focal length", "min": 6, "max": 20, "step": 1, "default": 10, "unit": "cm",
+             "visibleWhen": {"setup": [2]}},
         ],
         views=_views(
-            "Light source, mirror/lens, and screen.",
-            "Rays bounce or bend at the surface.",
-            "i = r for mirrors; denser media bend light toward the normal.",
+            "Rays leaving the object and meeting the mirror, glass or lens.",
+            "At each surface light either bounces back or changes speed and bends.",
+            "Mirror: angle i = angle r. Glass: bends toward the normal. Lens: 1/f = 1/v − 1/u.",
         ),
-        procedure=["Change angle of incidence.", "Toggle mirror vs lens mode."],
-        apparatus=["Ray box", "Mirror/lens", "Screen"],
+        procedure=[
+            "Choose a setup.",
+            "Move the angle (mirror, glass) or the object (lens) and watch the rays.",
+            "For the lens, bring the object inside the focal length and see the image flip.",
+        ],
+        apparatus=["Ray box", "Plane mirror", "Glass block", "Convex lens", "Screen"],
     )
 
 
@@ -475,7 +487,7 @@ def circuit(cl: str) -> dict:
         sliders=[
             {"id": "voltage", "label": "Voltage", "min": 1, "max": 12, "step": 1, "default": 6, "unit": "V"},
             {"id": "resistance", "label": "Resistance", "min": 1, "max": 20, "step": 1, "default": 6, "unit": "Ω"},
-            {"id": "switch", "label": "Switch (0=off,1=on)", "min": 0, "max": 1, "step": 1, "default": 1, "unit": ""},
+            {"id": "switch", "label": "Switch", "min": 0, "max": 1, "step": 1, "default": 1, "unit": "", "choices": ["Off", "On"]},
         ],
         calcs=[
             {"id": "current", "label": "Current", "formula": "voltage / resistance", "unit": "A"},
@@ -890,6 +902,77 @@ def concept(cl: str) -> dict:
     )
 
 
+def friction_lab(cl: str) -> dict:
+    return _exp(
+        "friction-lab",
+        "Friction on rough and smooth surfaces",
+        "Push a block across a surface: rougher surfaces stop it sooner.",
+        cl,
+        subject="physics",
+        kind="experiment",
+        sliders=[
+            {"id": "roughness", "label": "Surface roughness", "min": 0, "max": 10, "step": 1, "default": 3, "unit": ""},
+            {"id": "speed", "label": "Push speed", "min": 1, "max": 6, "step": 0.5, "default": 3, "unit": "m/s"},
+        ],
+        calcs=[{"id": "stop", "label": "Stopping distance", "formula": "speed * speed / (2 * (0.05 + roughness * 0.07) * 9.8)", "unit": "m"}],
+        views=_views(
+            "A block slides on glass, wood or sandpaper and stops at different places.",
+            "Tiny bumps on both surfaces lock into each other and resist sliding.",
+            "Friction opposes motion; more friction means a shorter stopping distance.",
+            "d = v² ÷ (2 μ g)",
+        ),
+        procedure=["Push the block on a smooth surface and note where it stops.", "Make the surface rougher and push again at the same speed."],
+        apparatus=["Virtual block", "Surfaces from glass to sandpaper"],
+    )
+
+
+def electromagnet_strength(cl: str) -> dict:
+    return _exp(
+        "electromagnet-lab",
+        "Electromagnet strength",
+        "Wind more turns or pass more current: the nail picks up more pins.",
+        cl,
+        subject="physics",
+        kind="experiment",
+        sliders=[
+            {"id": "turns", "label": "Turns of wire", "min": 10, "max": 100, "step": 5, "default": 25, "unit": ""},
+            {"id": "cells", "label": "Cells in the battery", "min": 1, "max": 4, "step": 1, "default": 1, "unit": ""},
+        ],
+        calcs=[{"id": "strength", "label": "Strength (turns × cells)", "formula": "turns * cells", "unit": ""}],
+        views=_views(
+            "An iron nail wrapped in wire, joined to a battery, picks up pins.",
+            "Current in each turn makes a small magnetic field; the turns add up and magnetise the nail.",
+            "Strength grows with the number of turns and with the current.",
+            "strength ∝ turns × current",
+        ),
+        procedure=["Switch on with 25 turns and count the pins.", "Wind more turns (or add a cell) and count again."],
+        apparatus=["Iron nail", "Insulated wire", "Battery", "Pins"],
+    )
+
+
+def liquid_pressure(cl: str) -> dict:
+    return _exp(
+        "liquid-pressure-lab",
+        "Pressure of a water column",
+        "Raise the water in the pipe: the balloon at the bottom bulges more.",
+        cl,
+        subject="physics",
+        kind="experiment",
+        sliders=[
+            {"id": "height", "label": "Height of water column", "min": 5, "max": 60, "step": 5, "default": 20, "unit": "cm"},
+        ],
+        calcs=[{"id": "pressure", "label": "Pressure at the bottom", "formula": "1000 * 9.8 * height / 100", "unit": "Pa"}],
+        views=_views(
+            "A balloon tied to the bottom of a pipe bulges as water is poured in.",
+            "Water above pushes down on the water below; deeper water carries more weight on each part.",
+            "Liquid pressure depends on the height of the column, not on its width.",
+            "P = h × ρ × g",
+        ),
+        procedure=["Fill the pipe to a low height and look at the balloon.", "Pour in more water and compare the bulge."],
+        apparatus=["Transparent pipe", "Balloon", "Water"],
+    )
+
+
 BUILDERS: dict[str, Callable[[str], dict]] = {
     "plant-anatomy-lab": plant_anatomy,
     "human-body-basics": human_body_basics,
@@ -929,6 +1012,9 @@ BUILDERS: dict[str, Callable[[str], dict]] = {
     "periodic-table-explorer": periodic,
     "eye-optics-3d": eye_optics,
     "electromagnet-induction-lab": electromagnet,
+    "electromagnet-lab": electromagnet_strength,
+    "friction-lab": friction_lab,
+    "liquid-pressure-lab": liquid_pressure,
     "heredity-punnett-lab": punnett,
     "concept-explorer": concept,
 }
@@ -971,6 +1057,9 @@ _META: dict[str, tuple[str, str, str, str]] = {
     "periodic-table-explorer": ("Periodic table", "Explore elements.", "Elements are arranged by atomic number.", "chemistry"),
     "eye-optics-3d": ("Human eye", "Correct vision defects.", "The eye lens focuses light on the retina.", "physics"),
     "electromagnet-induction-lab": ("Induction", "Induce a current.", "Changing magnetism can create current.", "physics"),
+    "electromagnet-lab": ("Electromagnet", "See what makes an electromagnet stronger.", "More turns and more current make a stronger electromagnet.", "physics"),
+    "friction-lab": ("Friction", "Compare stopping on rough and smooth surfaces.", "Friction opposes motion and is larger on rougher surfaces.", "physics"),
+    "liquid-pressure-lab": ("Liquid pressure", "Link water height to pressure.", "Pressure at the bottom grows with the height of the liquid.", "physics"),
     "heredity-punnett-lab": ("Heredity", "Fill a Punnett square.", "Alleles combine to give offspring traits.", "biology"),
     "concept-explorer": ("Science idea", "Explore with controls.", "Observe, predict, and explain.", "evs"),
 }

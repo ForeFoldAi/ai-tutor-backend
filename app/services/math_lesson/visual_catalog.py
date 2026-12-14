@@ -200,6 +200,18 @@ def match_math_visualization(
     level = _display_level(class_level)
     class_num = _parse_class_num(class_level)
 
+    from app.services.math_lesson.textbook_catalog import TRAPEZIUM_AREA_RE, _trapezium_area_spec
+
+    if TRAPEZIUM_AREA_RE.search(q) and not re.search(r"\b(?:volume|cubes?|cuboids?|cylinders?|surface\s+area)\b", q, re.I):
+        # The area of a trapezium needs its own panel, not the corner-dragging shape morph.
+        return _lesson(
+            "Area of a Trapezium",
+            "Find the area of a trapezium from its parallel sides and height.",
+            "Area = ½ × (sum of parallel sides) × height.",
+            _trapezium_area_spec(),
+            level,
+        )
+
     all_rules = _TOPIC_RULES + ELEMENTARY_TOPIC_RULES
 
     # Ontology-first when the query names a syllabus topic (guarantees Class 1–10 coverage).
@@ -237,6 +249,22 @@ def match_math_visualization(
         return apply_shape_lab_guide(lesson, q)
 
     return _grade_band_default(class_num, class_level)
+
+
+def names_math_topic(text: str, class_level: str = "") -> bool:
+    """True when some topic rule matches; False means only the per-class default would."""
+    from app.services.math_lesson.textbook_catalog import TRAPEZIUM_AREA_RE
+    from app.services.math_lesson.topic_ontology import pick_ontology_topic
+    from app.services.math_lesson.visual_matcher import pick_best_visualization_rule
+
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(
+        TRAPEZIUM_AREA_RE.search(t)
+        or pick_ontology_topic(t, class_level)
+        or pick_best_visualization_rule(t, _TOPIC_RULES + ELEMENTARY_TOPIC_RULES)
+    )
 
 
 def match_query_topic_visualization(query: str, class_level: str = "") -> dict[str, Any] | None:

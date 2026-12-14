@@ -56,6 +56,8 @@ async def assistant_chat(
             agent_mode=payload.agent_mode,
             image_ids=payload.image_ids,
             voice_mode=payload.voice_mode,
+            web_search=payload.web_search,
+            web_search_available=payload.web_search_available,
         )
     except ImageUnderstandingError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message) from None
@@ -80,7 +82,30 @@ async def assistant_chat_stream(
                 agent_mode=payload.agent_mode,
                 image_ids=payload.image_ids,
                 voice_mode=payload.voice_mode,
+                web_search=payload.web_search,
+                web_search_available=payload.web_search_available,
             ):
+                if isinstance(token, str) and token.startswith("\0SOURCES:"):
+                    try:
+                        sources = json.loads(token[len("\0SOURCES:") :])
+                    except ValueError:
+                        sources = []
+                    yield (json.dumps({"type": "sources", "sources": sources}, ensure_ascii=False) + "\n").encode()
+                    continue
+                if isinstance(token, str) and token.startswith("\0IMAGES:"):
+                    try:
+                        images = json.loads(token[len("\0IMAGES:") :])
+                    except ValueError:
+                        images = []
+                    if not isinstance(images, list):
+                        images = []
+                    safe = [
+                        img
+                        for img in images
+                        if isinstance(img, dict) and isinstance(img.get("url"), str) and img["url"].startswith("http")
+                    ]
+                    yield (json.dumps({"type": "images", "images": safe}, ensure_ascii=False) + "\n").encode()
+                    continue
                 if isinstance(token, str) and token.startswith("\0STATUS:"):
                     rest = token[len("\0STATUS:") :]
                     if rest == "searching":

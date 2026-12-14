@@ -1,4 +1,5 @@
 import os
+from contextvars import ContextVar
 
 from dotenv import load_dotenv
 
@@ -34,6 +35,20 @@ _PROVIDERS: dict[str, dict[str, str]] = {
         "model": _env_first("MISTRAL_MODEL", default="mistral-small-latest"),
         "fast_model": _env_first("MISTRAL_MODEL", default="mistral-small-latest"),
     },
+    # NVIDIA NIM hosted endpoint (OpenAI-compatible). Nemotron 3 Ultra is 550B total / 55B active.
+    "nvidia": {
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "key_env": "NVIDIA_API_KEY",
+        "model": os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+        "fast_model": os.environ.get("NVIDIA_FAST_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+    },
+    # OpenRouter (OpenAI-compatible) hosts Nemotron 3 Ultra too. Used when the key is an OpenRouter key.
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "key_env": "OPENROUTER_API_KEY",
+        "model": os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+        "fast_model": os.environ.get("OPENROUTER_FAST_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+    },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "key_env": "GEMINI_API_KEY",
@@ -43,13 +58,44 @@ _PROVIDERS: dict[str, dict[str, str]] = {
 }
 
 
+# Per-request answer mode, set by app.services.answer_policy around one answer:
+#   "fast"   — greetings, short facts: no thinking, first word fast (the old default)
+#   "reason" — maths and why/how questions: the model works it out before writing
+#   "hard"   — proofs and unsolved multi-step problems: reasoning + the stronger provider first
+ANSWER_MODE: ContextVar[str] = ContextVar("answer_mode", default="fast")
+
+
+def _thinking_on() -> bool:
+    return ANSWER_MODE.get() in ("reason", "hard")
+
+
 def model_extra_params(model: str) -> dict[str, str]:
-    """Reasoning models think before answering — turn that off/down so the first word comes fast."""
+    """Reasoning models: off for quick turns (fast first word), on for maths / why-how turns."""
     m = (model or "").lower()
     if "qwen3" in m:
+        if _thinking_on():
+            # "hidden": Groq drops the thinking from the reply instead of streaming <think> text.
+            return {
+                "reasoning_effort": os.environ.get("LLM_QWEN_REASONING_ON", "default"),
+                "reasoning_format": "hidden",
+            }
         return {"reasoning_effort": os.environ.get("LLM_QWEN_REASONING", "none")}
     if "gpt-oss" in m:
+        if _thinking_on():
+            return {"reasoning_effort": os.environ.get("LLM_GPT_OSS_REASONING_ON", "medium")}
         return {"reasoning_effort": os.environ.get("LLM_GPT_OSS_REASONING", "low")}
+    return {}
+
+
+def model_chat_template_params(model: str) -> dict:
+    """Nemotron 3 thinks by default on NIM; reasoning tokens delay the first spoken word.
+
+    Off unless LLM_NEMOTRON_THINKING=1. Sent as chat_template_kwargs, not reasoning_effort.
+    """
+    m = (model or "").lower()
+    if "nemotron" in m:
+        on = _thinking_on() or os.environ.get("LLM_NEMOTRON_THINKING", "0").strip().lower() in ("1", "true", "yes")
+        return {"chat_template_kwargs": {"enable_thinking": on}}
     return {}
 
 
@@ -84,7 +130,7 @@ def _pick_provider() -> str:
     if explicit in _PROVIDERS and _provider_key(explicit):
         return explicit
     if explicit in _PROVIDERS:  # chosen provider has no key yet -> use one that does
-        return next((n for n in ("mistral", "groq", "gemini") if _provider_key(n)), explicit)
+        return next((n for n in ("mistral", "groq", "gemini", "nvidia") if _provider_key(n)), explicit)
     # Auto: prefer Groq when a key exists, otherwise legacy Mistral behaviour.
     return "groq" if _provider_key("groq") else "mistral"
 
@@ -95,7 +141,7 @@ LLM_FALLBACK_PROVIDER = (os.environ.get("LLM_SECONDARY_PROVIDER") or os.environ.
 if LLM_FALLBACK_PROVIDER not in _PROVIDERS or LLM_FALLBACK_PROVIDER == LLM_PROVIDER or not _provider_key(LLM_FALLBACK_PROVIDER):
     # Auto fallback: first other provider that has a key configured.
     LLM_FALLBACK_PROVIDER = next(
-        (n for n in ("mistral", "groq", "gemini") if n != LLM_PROVIDER and _provider_key(n)), ""
+        (n for n in ("mistral", "groq", "gemini", "nvidia") if n != LLM_PROVIDER and _provider_key(n)), ""
     )
 
 LLM_BASE_URL = _env_first("LLM_BASE_URL", default=_prov["base_url"]).rstrip("/")
@@ -409,6 +455,17 @@ VOICE_LLM_TEMPERATURE_DIALOGUE = float(
 # Rough cap on retrieved context size (~4k tokens; avoids huge prompts / latency).
 CONTEXT_CHAR_BUDGET = int(os.environ.get("CONTEXT_CHAR_BUDGET", "14000"))
 
+# Whole-chapter walkthroughs ("explain this chapter"). The topic list + per-topic lesson
+# excerpts already ground the answer, so the raw retrieved pages are mostly duplicates.
+# Without these caps the prompt was ~7.4k tokens and Groq rejected it (per-key TPM limit).
+OVERVIEW_CONTEXT_CHAR_BUDGET = int(os.environ.get("OVERVIEW_CONTEXT_CHAR_BUDGET", "3000"))
+# Same, for a chapter with no lesson outline (raw pages are the only grounding).
+OVERVIEW_CONTEXT_CHAR_BUDGET_NO_EXCERPTS = int(
+    os.environ.get("OVERVIEW_CONTEXT_CHAR_BUDGET_NO_EXCERPTS", "6000")
+)
+# Longer chapters are taught in parts of this many topics; the student presses Continue.
+OVERVIEW_TOPICS_PER_PART = int(os.environ.get("OVERVIEW_TOPICS_PER_PART", "2"))
+
 # Related textbook diagrams returned with chapter-aware answers (ranked).
 TOP_RELATED_IMAGES = int(os.environ.get("TOP_RELATED_IMAGES", "3"))
 # Cap when student asks to list all chapter figures (DB catalog short-circuit).
@@ -462,6 +519,16 @@ VISION_CAPTION_MODEL = os.environ.get(
     "VISION_CAPTION_MODEL",
     "Salesforce/blip-image-captioning-base",
 )
+
+# Student-facing figure captions written by the vision LLM (LLM_VISION_* settings), one
+# figure per call with the printed caption and surrounding text. Replaces BLIP for figures.
+FIGURE_CAPTION_VLM_ENABLED = os.environ.get("FIGURE_CAPTION_VLM_ENABLED", "true").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+FIGURE_CAPTION_VLM_TIMEOUT_SEC = float(os.environ.get("FIGURE_CAPTION_VLM_TIMEOUT_SEC", "45"))
+FIGURE_CAPTION_VLM_MAX_PX = int(os.environ.get("FIGURE_CAPTION_VLM_MAX_PX", "1024"))
 
 # ---------------------------------------------------------------------------
 # Precision pedagogy-centric retrieval thresholds

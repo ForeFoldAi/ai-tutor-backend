@@ -75,7 +75,13 @@ _AFFIRM = re.compile(
     re.I,
 )
 _QUIZ_INTENT = re.compile(
-    r"\b(quiz|test\s+me|take\s+a\s+test|give\s+me\s+a\s+test|ask\s+me\s+questions?|\d+\s+questions?)\b",
+    r"\b("
+    r"quiz(?:\s+me)?|test\s+me|take\s+a\s+test|give\s+me\s+a\s+test|ask\s+me\s+questions?|"
+    r"\d+\s+questions?|tricky\s+questions?|"
+    r"(?:frame|make|create|give|set|ask)\s+(?:me\s+)?(?:some|a\s+few|\d+)?\s*"
+    r"(?:simple|easy|tricky|tough|hard|quick|short\s+)*(?:questions?|puzzles?|riddles?)|"
+    r"(?:frame|make|create)\s+some"
+    r")\b",
     re.I,
 )
 _CLOSING = re.compile(
@@ -209,7 +215,10 @@ class UnderstandingScores:
                 "Stay inside the chapter context — do not add new examples."
             )
         if self.wants_quiz:
-            return "Ask ONE short quiz question orally. Wait for their answer next turn."
+            return (
+                "Ask ONE short quiz question orally. Do NOT give the answer, a worked solution, "
+                "or hints that reveal it. Wait for their answer next turn."
+            )
         return (
             "Use short spoken lines (6–12 words). Answer naturally like a helpful voice AI — "
             "no scripted labels. Do not use the student's name."
@@ -395,6 +404,12 @@ def classify_reply_intent(student_text: str, *, quiz_pending: bool) -> ReplyInte
     if is_teach_request(q):
         return ReplyIntent.NEW_QUESTION
 
+    # Complaints / "don't reveal" / meta requests are never quiz answers.
+    from app.services.chat_service.turn_rules import is_non_answer
+
+    if is_non_answer(q):
+        return ReplyIntent.NEW_QUESTION
+
     # A fresh question is never an "answer" to the pending quiz — otherwise one old
     # check-question hijacks every following turn (the "kinetic energy" drift).
     if quiz_pending and _looks_like_new_question(q):
@@ -450,13 +465,21 @@ def pending_question(reply: str) -> str:
     return ""
 
 
-def check_question_answer(question: str, *, class_level: str = "") -> str:
+def check_question_answer(question: str, *, class_level: str = "", context: str = "") -> str:
     """SymPy answer to a math check question, or "" when it can't be verified.
 
     Only the asked clause is solved: "If 2^3 = 8, what would 2^4 be?" must give
     16, and solving the whole sentence picks up the given "2^3" instead.
+
+    `context` is the whole reply: "Let's try adding 4 plus 5 plus 6. What do you get?"
+    states the sum one sentence before the question, which alone has no numbers.
     """
     from app.services.math_engine import try_solve
+    from app.services.spoken_arithmetic import spoken_arithmetic_answer
+
+    plain = spoken_arithmetic_answer(context or question)
+    if plain:
+        return plain
 
     asked = re.split(r"[,;:]", question or "")[-1].strip()
     try:
@@ -704,7 +727,7 @@ def _build_voice_messages(
         filler_phrase_played=filler_phrase_played,
     )
     user = build_voice_user_message(
-        query, context, expand_deep=expand_deep, dialogue_act=dialogue_act
+        query, context, expand_deep=expand_deep, dialogue_act=dialogue_act, subject_name=subject_name
     )
     from app.services.chat_service import _prepare_math_engine_block
 

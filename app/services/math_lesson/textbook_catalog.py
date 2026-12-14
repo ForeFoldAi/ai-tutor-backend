@@ -510,6 +510,27 @@ def _area_resizer_spec() -> dict[str, Any]:
     )
 
 
+def _trapezium_area_spec() -> dict[str, Any]:
+    """Trapezium split into a rectangle and two triangles: area = ½ × (a + b) × h."""
+    return _viz(
+        "area-resizer",
+        "Area of a Trapezium",
+        "Change the parallel sides and the height; the trapezium splits into a rectangle and two triangles.",
+        sliders=[
+            {"id": "a", "label": "Parallel side a (cm)", "min": 1, "max": 20, "step": 1, "default": 10},
+            {"id": "b", "label": "Parallel side b (cm)", "min": 1, "max": 20, "step": 1, "default": 6},
+            {"id": "h", "label": "Height h (cm)", "min": 1, "max": 12, "step": 1, "default": 4},
+        ],
+        calcs=[{"id": "area", "label": "Area = ½ × (a + b) × h", "formula": "0.5 * (a + b) * h", "unit": "cm²"}],
+    )
+
+
+TRAPEZIUM_AREA_RE = re.compile(
+    r"\btrapezi(?:um|ums|a)\b.*\barea\b|\barea\b.*\btrapezi(?:um|ums|a)\b|\btrapezoids?\b.*\barea\b|\barea\b.*\btrapezoids?\b",
+    re.I | re.S,
+)
+
+
 def _open_box_spec() -> dict[str, Any]:
     """Net → open box: sheet cut at corners, fold up. Sliders match worked solutions."""
     return _viz(
@@ -599,7 +620,7 @@ def _circle_explorer_spec() -> dict[str, Any]:
 _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = [
     (
         re.compile(
-            r"\b(compound\s+interest|CI\b|amount\s*=\s*P|A\s*=\s*P\s*\(|\bGST\b|\btax\b|discount)\b",
+            r"\b(compound\s+interest|CI\b|amount\s*=\s*P|A\s*=\s*P\s*\(|compounded)\b",
             re.I,
         ),
         _compound_interest_spec,
@@ -857,7 +878,11 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "Side lengths and angles change as vertices move.",
     ),
     (
-        re.compile(r"quadrilateral|parallelogram|rhombus|rectangle.*square|diagonal", re.I),
+        re.compile(
+            r"quadrilateral|parallelogram|rhomb(?:us|i)|\bkites?\b|trapezi(?:um|a)|trapezoid|"
+            r"rectangle.*square|diagonal",
+            re.I,
+        ),
         _quadrilateral_morph_spec,
         "Quadrilaterals",
         "Morph a quadrilateral by dragging corners.",

@@ -120,7 +120,10 @@ _COMPLAINT_RE = re.compile(
     r"|confus(?:ing|e)\s+me|you\s+(?:already|just)\s+(?:said|asked|told)"
     r"|(?:you\s+are\s+)?telling\s+(?:me\s+)?different|let\s+me\s+finish|don'?t\s+wanna\s+answer"
     r"|(?:stop|quit)\s+(?:asking|repeating|giving)|that'?s\s+(?:not\s+what\s+i|wrong)|i\s+didn'?t\s+ask"
-    r"|why\s+(?:are|do)\s+you\s+(?:keep|asking|repeating)|this\s+is\s+(?:boring|confusing))\b",
+    r"|why\s+(?:are|do)\s+you\s+(?:keep|asking|repeating)|this\s+is\s+(?:boring|confusing)"
+    r"|(?:don'?t|do\s+not|shouldn'?t|should\s+not)\s+(?:you\s+)?(?:reveal|tell|give|say|show)\s+"
+    r"(?:me\s+)?(?:the\s+)?answer|i'?m\s+not\s+(?:supposed|told|meant)\s+to\s+reveal"
+    r"|let\s+me\s+(?:try|guess|think)|not\s+told\s+to\s+reveal)\b",
     re.I,
 )
 _META_REQUEST_RE = re.compile(
@@ -132,6 +135,21 @@ _META_REQUEST_RE = re.compile(
 
 def is_complaint(query: str) -> bool:
     return bool(_COMPLAINT_RE.search(query or ""))
+
+
+_TOPIC_WRAP_RE = re.compile(
+    r"^\W*(?:ok(?:ay)?|yes|yeah|great|cool|thanks?|thank you|alright|nice)?[\s,!.]*"
+    r"(?:i\s+(?:understood|understand|get it|got it)(?:\s+(?:it|now|this|that))?|got it|understood|"
+    r"(?:that|it)(?:'s| is)\s+(?:clear|easy)(?:\s+now)?|makes sense(?:\s+now)?|i(?:'m| am)\s+done(?:\s+with\s+this)?|"
+    r"what(?:'s| is)\s+next|next topic|let'?s\s+move\s+on|move on)\b[\s\w,!.]{0,30}$",
+    re.I,
+)
+
+
+def is_topic_wrap(query: str) -> bool:
+    """'I understood', 'got it, next topic' — the student is closing the current topic."""
+    q = (query or "").strip()
+    return bool(q) and len(q.split()) <= 10 and bool(_TOPIC_WRAP_RE.search(q))
 
 
 def is_non_answer(query: str) -> bool:
@@ -146,27 +164,41 @@ def is_non_answer(query: str) -> bool:
 
 _CORE_RULES = """\
 TURN RULES (always):
-- FALSE STATEMENTS: If the student states something false ("India became independent in 1956", \
-"states and districts are the same", "every state has the same language"), correct it kindly in one \
-line with the right fact and one short reason, then continue. A statement is not a quiz answer — never \
-reply "try again" or "not quite yet" to it.
-- RELATED QUESTIONS: If the question is close to the chapter's subject (modern states or maps for a \
-chapter on how India's political map changed) but the chapter context doesn't cover it, do not just refuse: \
-answer in one or two accurate sentences starting "This isn't in your chapter, but", then link back to \
-the chapter in one line. Only a question from a different subject altogether gets "that's not in this book".
-- PUSHBACK: If the student doubts you ("are you sure?"), stay calm and restate the correct fact in one \
-line, saying whether it comes from the chapter or is general knowledge. If they say their teacher explained \
-something different, ask what the teacher said so you can compare. If you said something wrong earlier, \
-say so plainly and correct it.
-- MISHEARD WORDS: The message may come from speech-to-text. If a word doesn't fit but a chapter word \
-sounds similar ("terrorists" → territories, "density" → dynasty, "stats" → states, "invited" → invented, \
-"option T" → option D), answer the intended word and say once "I think you meant ...". Only when a word \
-really was misheard — never use "I think you meant" to rephrase a clear question.
-- MEMORY: Speak as "I" and about the conversation as "we" — never "the tutor". If the student asks about \
-"the second point" and you gave no numbered list, use your last explanation and say which point you mean.
-- Never say "your chapter covers/focuses on X" unless the CHAPTER CONTEXT shows X.
-- NEVER say the context, chapter or textbook is unavailable. For follow-ups (example, again, simpler), \
-build on your previous explanation."""
+- FALSE STATEMENTS: if the student states something false, correct it kindly in one line (right fact + \
+short reason), then continue. A statement is not a quiz answer — never reply "try again" to it.
+- RELATED QUESTIONS: close to the chapter's subject but not in the context → one or two accurate \
+sentences starting "This isn't in your chapter, but", then link back. A different subject altogether \
+→ say it's not in this book and steer back.
+- PUSHBACK: if doubted, restate the fact calmly in one line (chapter or general knowledge). If you were \
+wrong earlier, say so and correct it. If their teacher said otherwise, ask what the teacher said.
+- POSING QUESTIONS: when you ask a check question or puzzle, ask and STOP — never reveal the answer \
+in the same turn.
+- AMBIGUOUS REFERENTS: "which one?" with no clear referent → ask one short clarifying question.
+- SAME PROBLEM: "I couldn't find it", "explain with the formula", "how?", "I don't get it" refer to the \
+problem YOU asked last in this conversation — solve THAT problem with ITS numbers (show the formula, put \
+the numbers in, one step at a time). Use the chapter context only for the method; never switch to a \
+different exercise from it.
+- MEMORY: speak as "I" / "we", never "the tutor". Build follow-ups (example, again, simpler) on your \
+previous explanation.
+- Never say "your chapter covers X" unless the CHAPTER CONTEXT shows X. NEVER say the context, chapter \
+or textbook is unavailable."""
+
+_MISHEARD_RULE = """\
+- MISHEARD WORDS (speech-to-text): if a word doesn't fit but a chapter word sounds similar \
+("terrorists" → territories, "density" → dynasty, "stats" → states), answer the intended word and say \
+once "I think you meant ...". Never use it to rephrase a clear sentence."""
+
+
+_EXPERIMENT_RE = re.compile(
+    r"\b(?:experiment|lab|practical|hands[\s-]?on|demonstrat\w*|activity\s+(?:for|on|to|from)|"
+    r"(?:show|do|try)\s+(?:me\s+)?(?:an?\s+)?activity)\b",
+    re.I,
+)
+
+
+def asks_for_experiment(query: str) -> bool:
+    """'Can you show me an experiment or lab for this chapter?'"""
+    return bool(_EXPERIMENT_RE.search(query or ""))
 
 
 def build_turn_rules(
@@ -178,6 +210,8 @@ def build_turn_rules(
 ) -> str:
     """Always-on conduct rules plus whatever this message specifically asks for."""
     lines = [_CORE_RULES]
+    if voice:
+        lines.append(_MISHEARD_RULE)
     count = requested_count(query)
     if count:
         n, unit = count
@@ -204,6 +238,22 @@ def build_turn_rules(
             "fact, say so honestly in one line and restate the fact as general knowledge. Never invent page numbers."
         )
     points = [p for p in (explained_points or []) if p.strip()][-12:]
+    if is_topic_wrap(query) and not voice:
+        # Phase 4 #22: close a topic with a recap and practice, not just "great!". Chat only — in a
+        # voice call "got it" is an acknowledgement and a spoken quiz there would interrupt the flow.
+        covered = "; ".join(points[-4:]) if points else "the ideas covered in this conversation"
+        lines.append(
+            f"- TOPIC RECAP: the student says they've got this topic. Recap the 2–3 key ideas ({covered}) "
+            "in a few short lines, then write 2–3 numbered practice questions (1., 2., 3.) of rising "
+            "difficulty, without answers. The student's replies will be checked."
+        )
+    if asks_for_experiment(query):
+        lines.append(
+            "- EXPERIMENT REQUEST: give ONE activity or experiment from the CHAPTER CONTEXT (name it, e.g. "
+            "\"Activity 4.3\"): aim, what you need, 3–5 numbered steps, what you observe, and what it shows. "
+            "If the context has no activity, describe one simple safe experiment for the topic just taught "
+            "and say it is not from the book. Do NOT summarise the chapter or list its topics."
+        )
     if wants_new_content(query):
         known = "; ".join(points) if points else "the ideas already discussed in this conversation"
         lines.append(

@@ -882,9 +882,39 @@ def _payload_row(
 
     from app.services.image_service.pdf_figure_context import _CAPTION_FIG_PREFIX_RE
 
+    from app.services.image_service.caption_search import better_caption
+
     effective_caption = resolve_display_caption(im, subtopic=subtopic)
     if getattr(im, "figure_number", None):
         effective_caption = _CAPTION_FIG_PREFIX_RE.sub("", effective_caption).strip(" .:;-")
+        # A one-word label ("Chhatrapati") or a cut-off neighbouring sentence loses to the
+        # figure's own printed caption ("Chhatrapati Shivaji's Kingdom").
+        effective_caption = better_caption(
+            effective_caption, getattr(im, "caption", None), getattr(im, "figure_number", None)
+        )
+    from app.services.image_service.caption_search import caption_looks_broken, tidy_caption
+
+    effective_caption = tidy_caption(effective_caption) or effective_caption
+    if getattr(im, "figure_number", None):
+        from app.services.image_service.printed_captions import repair_caption
+
+        # "Force between" → "Force between two ring magnets" (the chapter text has it whole).
+        effective_caption = repair_caption(
+            effective_caption, getattr(im, "upload", None), getattr(im, "figure_number", None)
+        )
+    chapter_title = getattr(im, "chapter_title", None) or getattr(getattr(im, "upload", None), "chapter", None)
+    if getattr(im, "figure_number", None):
+        from app.services.image_service.caption_search import caption_is_page_text
+
+        # "Activity 10.4: Let us experiment …" / "2. shows three situations…" as a caption:
+        # show just "Fig. 10.8" rather than the wrong text.
+        if caption_is_page_text(effective_caption, chapter_title):
+            effective_caption = ""
+    hide_title = False
+    if not getattr(im, "figure_number", None) and caption_looks_broken(effective_caption, chapter_title):
+        # No printed caption to fall back on: show the picture with its page, not OCR junk.
+        effective_caption = ""
+        hide_title = caption_looks_broken(getattr(im, "title", None), chapter_title)
     row = {
         "url": f"/auth/catalog/textbook-images/{im.textbook_upload_id}/{im.file_name}",
         "caption": effective_caption,
@@ -898,7 +928,7 @@ def _payload_row(
         row["clip_similarity"] = round(clip_similarity, 4)
     if getattr(im, "concept_tags", None):
         row["concept_tags"] = [t for t in im.concept_tags.split("|") if t]
-    if getattr(im, "title", None):
+    if getattr(im, "title", None) and not hide_title:
         row["title"] = im.title
     if getattr(im, "figure_number", None):
         row["figure_number"] = im.figure_number
@@ -1146,9 +1176,20 @@ def _load_uploads(db: Session, chapter_ids: list[str] | None) -> dict[int, Textb
 def _list_images(db: Session, upload_ids: list[int]) -> list[TextbookImage]:
     if not upload_ids:
         return []
-    return list(
-        db.scalars(select(TextbookImage).where(TextbookImage.textbook_upload_id.in_(upload_ids))).all()
+    # Decorative rows (QR codes, banners, recurring mascots/margin art, admin-hidden) never
+    # reach students.
+    rows = list(
+        db.scalars(
+            select(TextbookImage).where(
+                TextbookImage.textbook_upload_id.in_(upload_ids),
+                TextbookImage.is_decorative.is_(False),
+            )
+        ).all()
     )
+    # Safety net for chrome not yet backfilled as decorative (caption-only; no I/O).
+    from app.services.image_service.junk_figure_filter import is_page_chrome_textbook_image
+
+    return [im for im in rows if not is_page_chrome_textbook_image(im)]
 
 
 def _attach_upload_refs(
@@ -1199,6 +1240,28 @@ def _activity_match_rank(im: TextbookImage) -> tuple[int, int]:
     return (in_label, role_hit)
 
 
+def chapter_figure_number_prefixes(chapter_ids: list[str] | None) -> set[str]:
+    """Leading numbers of the chapter's figures ({"1"} when they run Fig. 1.1 … 1.21).
+
+    Tells a real figure whose image was not extracted (Fig. 1.17) apart from one that
+    belongs to another chapter (Fig. 2.7).
+    """
+    if not chapter_ids:
+        return set()
+    out: set[str] = set()
+    with SessionLocal() as db:
+        uploads = _load_uploads(db, chapter_ids)
+        if not uploads:
+            return out
+        images = _list_images(db, list(uploads.keys()))
+        _attach_upload_refs(images, uploads)
+        for im in images:
+            num = str(_resolved_figure_number(im) or "").strip()
+            if num:
+                out.add(num.split(".")[0])
+    return out
+
+
 def chapter_figures_by_number(
     chapter_ids: list[str] | None,
     numbers: list[str],
@@ -1243,6 +1306,71 @@ def chapter_figures_by_number(
             if len(out) >= max_n:
                 break
         return out
+
+
+def chapter_caption_text(chapter_ids: list[str] | None) -> str:
+    """All figure captions of the chapter(s), lower-cased — cheap evidence of chapter topics."""
+    if not chapter_ids:
+        return ""
+    with SessionLocal() as db:
+        uploads = _load_uploads(db, chapter_ids)
+        if not uploads:
+            return ""
+        images = _list_images(db, list(uploads.keys()))
+        return " ".join((im.caption or "") for im in images).lower()
+
+
+def chapter_figures_for_generic_request(
+    chapter_ids: list[str] | None,
+    hint_terms: set[str] | None = None,
+    *,
+    max_n: int = 3,
+) -> list[dict]:
+    """Numbered figures of the chapter for "show me a diagram/map/picture from this chapter".
+
+    Semantic image search has nothing to rank on for such a request (no topic words), so it
+    used to return nothing and the tutor said "I cannot display figures". Figures whose caption
+    shares a hint word (e.g. "map", "resource") come first, then textbook order.
+    """
+    if not chapter_ids or max_n <= 0:
+        return []
+    hints = {h.lower() for h in (hint_terms or set()) if len(h) >= 3}
+    with SessionLocal() as db:
+        uploads = _load_uploads(db, chapter_ids)
+        if not uploads:
+            return []
+        images = _list_images(db, list(uploads.keys()))
+        _attach_upload_refs(images, uploads)
+        from app.services.image_service.content_kind_retrieval import get_content_kind
+
+        cands: list[tuple[int, tuple, TextbookImage]] = []
+        seen: set[str] = set()
+        for im in images:
+            if get_content_kind(im) != "figure":
+                continue
+            num = _resolved_figure_number(im)
+            key = num or f"file:{im.file_name}"
+            if key in seen:
+                continue
+            disk = image_disk_path(
+                im.textbook_upload_id, im.file_name, upload=getattr(im, "upload", None)
+            )
+            if not image_has_visible_content(disk):
+                continue
+            seen.add(key)
+            cap = " ".join(
+                str(getattr(im, a, "") or "") for a in ("caption", "visual_description")
+            ).lower()
+            overlap = sum(1 for h in hints if h in cap)
+            # Numbered figures first (they can be cited), then unnumbered ones in page order.
+            order = (
+                (0, *(int(x) if x.isdigit() else 0 for x in num.split(".")))
+                if num
+                else (1, int(getattr(im, "page", 0) or 0))
+            )
+            cands.append((-overlap, order, im))
+        cands.sort(key=lambda c: (c[0], c[1]))
+        return [_payload_row(im, 90.0) for _, _, im in cands[:max_n]]
 
 
 def chapter_activities_by_number(
@@ -1712,6 +1840,8 @@ def debug_rank_figures(
         images = _list_images(db, list(uploads.keys()))
         if not images:
             return []
+        # Read after the session closes: attach uploads now (lazy load would raise Detached).
+        _attach_upload_refs(images, uploads)
 
     visible = [
         im for im in images

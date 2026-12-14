@@ -448,6 +448,10 @@ def _sound(class_level: str) -> dict:
     )
 
 
+def _force_pressure(class_level: str) -> dict:
+    return {"experimentType": "force-pressure-lab", "title": "Force & Pressure"}
+
+
 def _force_motion(class_level: str) -> dict:
     return _exp(
         "force-motion",
@@ -533,30 +537,52 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
     (re.compile(r"\b(respiration|breathing|mitochondria)\b", re.I), _respiration, "Respiration", "Gas exchange in living cells.", "Cells release energy from glucose."),
     (re.compile(r"\b(digestion|digestive|stomach|intestine|enzyme)\b", re.I), _digestion, "Digestion", "Follow food through the body.", "Food is broken into absorbable nutrients."),
     (re.compile(r"\b(blood\s+circulat|heart\s+beat|cardiovascular|artery|vein)\b", re.I), _blood_circulation, "Blood Circulation", "See blood flow through the heart.", "Heart pumps blood in two circuits."),
-    (re.compile(r"\b(magnet|magnetic\s+field|magnetism|compass)\b", re.I), _magnetism, "Magnetism", "Explore magnetic field lines.", "Magnets have north and south poles."),
+    (re.compile(r"\b(magnet\w*|magnetic\s+field|magnetism|compass|electromagnet\w*)\b", re.I), _magnetism, "Magnetism", "Explore magnetic field lines.", "Magnets have north and south poles."),
     (re.compile(r"\b(electric|circuit|current|voltage|resistance|bulb|lamp|wire|conductor|insulator|battery|glow|torch)\b", re.I), _electricity, "Electricity", "Build and observe a circuit.", "Current flows when circuit is complete."),
     (re.compile(r"\b(reflect|reflection|mirror)\b", re.I), _light_reflection, "Light Reflection", "Rays bouncing off surfaces.", "Angle of incidence equals reflection."),
-    (re.compile(r"\b(refract|refraction|bending\s+of\s+light|prism)\b", re.I), _refraction, "Refraction", "Light bending in water or glass.", "Light slows in denser media."),
+    # Lenses form images by refraction (Curiosity Ch.10 "Light: Mirrors and Lenses").
+    (re.compile(r"\b(refract\w*|bending\s+of\s+light|prism|lens(?:es)?|convex|concave|focal|magnif\w*|image\s+formation|forms?\s+an?\s+image)\b", re.I), _refraction, "Refraction", "Light bending in water or glass.", "Light slows in denser media."),
     (re.compile(r"\b(acid|base|alkali|ph\s*indicator|litmus|neutrali[sz])\b", re.I), _acids_bases, "Acids & Bases", "Watch colour change with pH.", "pH measures acidity."),
     (re.compile(r"\b(chemical\s+reaction|burning|combustion|magnesium|bond|react)\b", re.I), _chemical_reaction, "Chemical Reactions", "Particle-level bond changes.", "Reactants form new products."),
-    (re.compile(r"\b(solid|liquid|gas|states?\s+of\s+matter|melting|boiling|freezing)\b", re.I), _states_of_matter, "States of Matter", "See molecules speed up or slow down.", "Temperature changes kinetic energy."),
+    (
+        re.compile(
+            r"\b(states?\s+of\s+matter|melting|boiling|freezing|particulate|diffusion|interparticle|"
+            r"solid|liquid|gas|"
+            r"particles?\s+(?:in|of|move|moving|vibrate|arrangement))\b",
+            re.I,
+        ),
+        _states_of_matter,
+        "States of Matter",
+        "See molecules speed up or slow down.",
+        "Temperature changes kinetic energy.",
+    ),
     (re.compile(r"\b(heat\s+transfer|conduction|convection|radiation|thermal)\b", re.I), _heat_transfer, "Heat Transfer", "Heat flowing between objects.", "Heat moves from hot to cold."),
     (re.compile(r"\b(water\s+cycle|evaporation|condensation|precipitation|rain\s+cycle)\b", re.I), _water_cycle, "Water Cycle", "Continuous environmental water movement.", "Solar energy drives the cycle."),
     (re.compile(r"\b(sound\s+wave|vibration|frequency|pitch|loudness|echo)\b", re.I), _sound, "Sound", "Vibrating particles and waves.", "Sound is a longitudinal wave."),
     (
         re.compile(
-            r"\b(pressure|P\s*=\s*F\s*/\s*A|N\s*/\s*cm|contact\s+area|"
-            r"force|motion|newton|friction|accelerat|velocity|momentum)\b",
+            r"\b(pressure|P\s*=\s*F\s*/\s*A|N\s*/\s*cm|contact\s+area|wind|cyclone|"
+            r"force\s+and\s+area|exerted\s+by)\b",
             re.I,
         ),
-        _force_motion,
+        _force_pressure,
         "Force & Pressure",
         "See how force and area change pressure.",
         "P = F / A; F = ma governs acceleration.",
     ),
     (
         re.compile(
-            r"\b(transmission|germs?\b|pathogen|wash\s+(?:my\s+)?hands?|"
+            r"\b(force|motion|newton|friction|accelerat|velocity|momentum|F\s*=\s*ma)\b",
+            re.I,
+        ),
+        _force_motion,
+        "Force & Motion",
+        "See how force changes motion.",
+        "F = ma governs acceleration.",
+    ),
+    (
+        re.compile(
+            r"\b(transmission|germs?\b|pathogen|"
             r"spread\s+(?:of\s+)?(?:disease|infection|illness|germs?)|"
             r"how\s+(?:do\s+)?(?:germs|diseases?)\s+spread|airborne|vector-borne|contagious)\b",
             re.I,
@@ -570,7 +596,8 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
         re.compile(
             r"\b(stay\s+healthy|nutritious|nutrition|balanced\s+diet|healthy\s+(?:food|habit)|"
             r"clean\s+water|exercise|body\s+need|hygiene|sanitation|prevention|"
-            r"wash(?:ing)?\s+hands?|disease\s+prevention|keep(?:ing)?\s+(?:clean|healthy))\b",
+            r"wash(?:ing)?\s+(?:my\s+|our\s+|your\s+)?hands?|disease\s+prevention|"
+            r"keep(?:ing)?\s+(?:clean|healthy))\b",
             re.I,
         ),
         _human_organs,
@@ -578,10 +605,35 @@ _EXPERIMENT_RULES: list[tuple[re.Pattern[str], Callable[[str], dict], str, str, 
         "See how the body stays well with food, water, and rest.",
         "Body systems work together to keep us healthy.",
     ),
-    (re.compile(r"\b(solar\s+system|planet|orbit|earth\s+revolution|sun\s+and\s+moon)\b", re.I), _solar_system, "Solar System", "Planets orbiting the Sun.", "Gravity keeps planets in orbit."),
+    (re.compile(r"\b(solar\s+system|planet|orbit|earth\s+revolution|sun\s+and\s+moon|phases?\s+of\s+(?:the\s+)?moon|lunar|calendar|constellation|night\s+sky)\b", re.I), _solar_system, "Solar System", "Planets orbiting the Sun.", "Gravity keeps planets in orbit."),
     (re.compile(r"\b(human\s+organ|body\s+system|anatomy|heart|lung|kidney|brain|organs?\s+and\s+systems?)\b", re.I), _human_organs, "Human Organs", "Explore organ systems.", "Organs work together in systems."),
-    (re.compile(r"\b(experiment|lab|observe|demonstration|activity)\b", re.I), _concept_explorer, "Science Experiment", "Hands-on exploration.", "Observe, predict, test."),
 ]
+
+
+# The question's own concept decides the lab before any fuzzy matching. A type of None
+# means no lab fits that concept (better no lab than an unrelated one).
+_QUERY_LAB_RULES: list[tuple[re.Pattern[str], str | None]] = [
+    (re.compile(r"\belectro-?magnets?\b", re.I), "electromagnet-lab"),
+    (
+        re.compile(
+            r"\b(?:liquid|water)\s+pressure\b|\b(?:water|liquid)\s+columns?\b"
+            r"|\bpressure\b[^.?!]{0,50}\b(?:depth|deeper|height\s+of\s+(?:the\s+)?(?:water|liquid))\b"
+            r"|\b(?:depth|deeper)\b[^.?!]{0,40}\bpressure\b",
+            re.I,
+        ),
+        "liquid-pressure-lab",
+    ),
+    (re.compile(r"\bfriction|\brough\b[^.?!]{0,40}\bsmooth\b|\bsmooth\b[^.?!]{0,40}\brough\b", re.I), "friction-lab"),
+    (re.compile(r"\b(?:dissolv\w*|solubility|soluble|insoluble|saturated)\b", re.I), None),
+]
+
+
+def query_lab_rule(query: str) -> tuple[bool, str | None]:
+    """(matched, lab type) for a question whose concept fixes the lab; type None = no lab fits."""
+    for pattern, etype in _QUERY_LAB_RULES:
+        if pattern.search(query or ""):
+            return True, etype
+    return False, None
 
 
 def match_science_experiment(query: str, class_level: str = "") -> dict[str, Any]:
@@ -596,6 +648,9 @@ def match_science_experiment(query: str, class_level: str = "") -> dict[str, Any
     q = (query or "").strip()
     if not q:
         return build_for_type("concept-explorer", class_level)
+    matched, fixed_type = query_lab_rule(q)
+    if matched:
+        return build_for_type(fixed_type or "concept-explorer", class_level)
 
     # Ontology rows win when the query names a syllabus topic (Phase 5).
     ont = pick_ontology_topic(q, class_level)

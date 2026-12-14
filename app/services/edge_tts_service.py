@@ -8,6 +8,7 @@ Fallback:      en-IN-PrabhatNeural
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 from typing import Any, AsyncIterator
 
@@ -104,9 +105,22 @@ async def resolve_voice() -> str:
         return _resolved_voice
 
 
-def _communicate(text: str, *, voice: str, chunk_index: int = 0) -> edge_tts.Communicate:
+def _shift_rate(rate: str, offset: int) -> str:
+    """'-5%' shifted by -15 -> '-20%' (student asked to slow down); clamped to ±50%."""
+    if not offset:
+        return rate
+    m = re.match(r"\s*([+-]?\d+)%", rate or "")
+    base = int(m.group(1)) if m else 0
+    value = max(-50, min(50, base + offset))
+    return f"{value:+d}%"
+
+
+def _communicate(
+    text: str, *, voice: str, chunk_index: int = 0, rate_offset: int = 0
+) -> edge_tts.Communicate:
     """Build Communicate with teaching-friendly prosody (plain text + rate/pitch/volume)."""
     spoken, rate, pitch, volume = prepare_voice_tts(text, chunk_index=chunk_index)
+    rate = _shift_rate(rate, rate_offset)
     if not spoken:
         spoken = " "
     return edge_tts.Communicate(
@@ -172,6 +186,7 @@ async def iter_edge_tts_mp3(
     *,
     voice: str | None = None,
     chunk_index: int = 0,
+    rate_offset: int = 0,
 ) -> AsyncIterator[bytes]:
     """Yield MP3 byte chunks for REST framed streams and read-aloud."""
     from app.services.tts_sanitize import sanitize_chunk_for_tts
@@ -181,7 +196,7 @@ async def iter_edge_tts_mp3(
         return
 
     voice_name = voice or await resolve_voice()
-    communicate = _communicate(sentence, voice=voice_name, chunk_index=chunk_index)
+    communicate = _communicate(sentence, voice=voice_name, chunk_index=chunk_index, rate_offset=rate_offset)
     async for chunk in _iter_communicate_stream(communicate):
         if stop_event and stop_event.is_set():
             return
@@ -198,11 +213,12 @@ async def synthesize_mp3(
     voice: str | None = None,
     stop_event: asyncio.Event | None = None,
     chunk_index: int = 0,
+    rate_offset: int = 0,
 ) -> bytes:
     """Collect a full MP3 payload for a single speech unit (prefetch path)."""
     parts: list[bytes] = []
     async for chunk in iter_edge_tts_mp3(
-        text, stop_event=stop_event, voice=voice, chunk_index=chunk_index
+        text, stop_event=stop_event, voice=voice, chunk_index=chunk_index, rate_offset=rate_offset
     ):
         parts.append(chunk)
     return b"".join(parts)

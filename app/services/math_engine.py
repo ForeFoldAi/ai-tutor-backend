@@ -95,6 +95,7 @@ class MathEngineResult:
                 "MATH ENGINE (SymPy-verified — mandatory):",
                 f"Task: {plain(self.to_find)}",
                 f"Correct final answer: {plain(self.final_answer)}",
+                f"Idea to teach: {plain(self.concept)}",
                 f"Check: {plain(self.quick_check)}",
                 "Say exactly this final answer. Never calculate or say a different result.",
                 "Explain the idea in 2–3 short spoken sentences — do not read out long working.",
@@ -144,6 +145,16 @@ def _normalize_spoken_math(query: str) -> str:
     q = re.sub(r"\btimes\b", "*", q, flags=re.I)
     q = re.sub(r"(?:\braised\s+)?\bto\s+the\s+power\s+(?:of\s+)?", "^", q, flags=re.I)
     q = re.sub(r"\braised\s+to\b", "^", q, flags=re.I)
+    # Teaching asks about a pure expression: "what does 2^5 actually mean?", "explain 2^5 slowly",
+    # "how do I find 3^4" → "what is 2^5", so the steps the model explains are verified.
+    q = re.sub(
+        r"\b(?:what\s+does|explain|show\s+me|how\s+(?:do|can|would)\s+(?:i|we|you)\s+"
+        r"(?:find|calculate|work\s+out|get))\s+([\d][\d\s^*+\-/×÷().]*?)\s*"
+        r"(?:(?:actually|really)\s+)?(?:mean|slowly|step\s+by\s+step|please)?\s*(\?|$)",
+        r"what is \1\2",
+        q,
+        flags=re.I,
+    )
     # Indian classroom English: "23 into 47" and "23 x 47" mean multiply.
     q = re.sub(rf"{_INDIAN_NUM}\s+(?:into|x|X)\s+(?={_INDIAN_NUM})", r"\1 * ", q)
     # "square of 549" / "the cube of 12" / "549 square" → the "549 squared" form the solvers parse.
@@ -363,16 +374,35 @@ def _try_arithmetic(query: str, class_band: str) -> MathEngineResult | None:
     latex_expr = cleaned.replace("*", " \\times ").replace("/", " \\div ")
     formula_latex = f"$$\\text{{Result}} = {latex_expr}$$"
     solution = [f"$$= {latex_number(num)}$$"]
+    concept = "Follow BODMAS: brackets, orders, division/multiplication, addition/subtraction."
+    steps: list[MathStep] = []
+    power = re.fullmatch(r"\s*(\d{1,4})\s*\^\s*(\d{1,2})\s*", cleaned)
+    if power:
+        base, exp = int(power.group(1)), int(power.group(2))
+        # Repeated multiplication shown step by step; "n groups of b" pictures (5 boxes with 2
+        # candies) describe b × n, not a power, and taught students 2^5 = 10 (eval 2026-11-23).
+        running, lines = base, [str(base)]
+        for _ in range(exp - 1):
+            running *= base
+            lines.append(str(running))
+        concept = (
+            f"A power means multiplying the SAME number by itself: {base}^{exp} = "
+            + " × ".join([str(base)] * exp)
+            + f". It is NOT {base} × {exp} = {base * exp}. If you use a picture, use repeated "
+            f"multiplying (each step multiplies by {base} again: " + " → ".join(lines[:8])
+            + "), never 'groups of' or 'boxes each holding' (that is ordinary multiplication)."
+        )
+        steps = [MathStep(label="Multiply step by step", latex_lines=[" → ".join(lines[:12])])]
     return MathEngineResult(
         solved=True,
         kind="arithmetic",
         class_band=class_band,
         to_find=f"Evaluate {expr_raw}.",
         given=[f"Expression = {expr_raw}"],
-        concept="Follow BODMAS: brackets, orders, division/multiplication, addition/subtraction.",
+        concept=concept,
         formula_words=formula_words,
         formula_latex=formula_latex,
-        steps=[],
+        steps=steps,
         solution_latex=solution,
         final_answer=f"**{format_indian(num) if num == int(num) else num}**",
         quick_check="Estimate with rounded numbers to see if the result is reasonable.",
@@ -507,8 +537,17 @@ def _extract_number_list(query: str) -> list[float]:
     return nums
 
 
+_STATS_ASK_RE = re.compile(
+    r"\b(?:median|mode)\b"
+    r"|\b(?:mean|average)\s+(?:of|value|marks?|score|height|weight|age)\b"
+    r"|\b(?:the|find|calculate|compute|get|what\s+is\s+the|arithmetic)\s+(?:mean|average)\b",
+    re.I,
+)
+
+
 def _try_statistics(query: str, class_band: str) -> MathEngineResult | None:
-    if not re.search(r"\b(mean|median|mode|average)\b", query, re.I):
+    # "what does 2 to the power 5 actually mean?" — "mean" as a verb is not statistics.
+    if not _STATS_ASK_RE.search(query):
         return None
     nums = _extract_number_list(query)
     if len(nums) < 2:
@@ -662,6 +701,11 @@ def _try_powers_and_roots(query: str, class_band: str) -> MathEngineResult | Non
             quick_check=f"{format_indian(root)}^{power} = {format_indian(check_val)}.",
         )
 
+    # "2^5 × 3^2" or "3^2 + 4" is a bigger expression — the general arithmetic solver owns it.
+    if len(re.findall(r"\^|²|³|squared|cubed", ql)) > 1 or re.search(
+        r"(?:\^\s*\d+|[²³]|squared|cubed)\s*[-+*/×÷]|[-+*/×÷]\s*\d+\s*(?:\^|[²³]|squared|cubed)", ql
+    ):
+        return None
     m = re.search(rf"(?:what\s+is\s+|find\s+|calculate\s+)?{_INDIAN_NUM}\s*(?:cubed|\^3|³)", query, re.I)
     if m and re.search(r"cubed|\^3|³", ql):
         a = int(parse_number(m.group(1)))
@@ -913,11 +957,51 @@ def _try_rate_total(query: str, class_band: str) -> MathEngineResult | None:
     )
 
 
+_POW = r"(\d+)\s*\^\s*\(?\s*(-?\d+)\s*\)?"
+
+
+def _try_exponent_laws(query: str, class_band: str) -> MathEngineResult | None:
+    """a^m × a^n, a^m ÷ a^n, (a^m)^n — Class 8 Exponents and Powers. Same base only."""
+    q = query.replace("×", "*").replace("÷", "/").replace("·", "*")
+    m = re.search(rf"\(\s*{_POW}\s*\)\s*\^\s*(-?\d+)", q)
+    if m:
+        a, p, n = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        exp, rule, line = p * n, "(a^m)^n = a^(m × n)", f"({a}^{{{p}}})^{{{n}}} = {a}^{{{p} \\times {n}}}"
+    else:
+        m = re.search(rf"{_POW}\s*([*/x]|times|divided\s+by)\s*{_POW}", q, re.I)
+        if not m or m.group(1) != m.group(4):
+            return None
+        a, p, op, n = int(m.group(1)), int(m.group(2)), m.group(3).lower(), int(m.group(5))
+        if op in ("*", "x", "times"):
+            exp, rule, line = p + n, "a^m × a^n = a^(m + n)", f"{a}^{{{p}}} \\times {a}^{{{n}}} = {a}^{{{p} + {n}}}"
+        else:
+            exp, rule, line = p - n, "a^m ÷ a^n = a^(m − n)", f"{a}^{{{p}}} \\div {a}^{{{n}}} = {a}^{{{p} - {n}}}"
+    if a == 0 or abs(exp) > 40:
+        return None
+    value = Rational(a) ** exp
+    shown = format_indian(int(value)) if value.q == 1 else f"1/{format_indian(int(1 / value))}"
+    return MathEngineResult(
+        solved=True,
+        kind="exponent_laws",
+        class_band=class_band,
+        to_find=f"Simplify and write as a power of {a}.",
+        given=[f"Base = {a}"],
+        concept="When the base is the same, multiply → add the exponents; divide → subtract; power of a power → multiply.",
+        formula_words=rule,
+        formula_latex=f"$${line}$$",
+        steps=[],
+        solution_latex=[f"$${line} = {a}^{{{exp}}}$$", f"$$= {latex_number(value) if value.q == 1 else shown}$$"],
+        final_answer=f"**{a}^{exp}**",
+        quick_check=f"{a}^{exp} = {shown}.",
+    )
+
+
 _SOLVERS: list[Callable[..., MathEngineResult | None]] = [
     _try_travel_distance_compare,
     _try_word_problem_linear,
     _try_linear_equation,
     _try_statistics,
+    _try_exponent_laws,
     _try_powers_and_roots,
     _try_mensuration,
     _try_triangle_angle,

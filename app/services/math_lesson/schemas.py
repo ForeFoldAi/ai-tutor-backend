@@ -161,6 +161,9 @@ class VisualizationSpec(BaseModel):
     labels: list[LabelSpec] = Field(default_factory=list)
     colors: ColorSpec = Field(default_factory=ColorSpec)
     studentInteractions: list[StudentInteractionSpec] = Field(default_factory=list)
+    # Shape panels: which preset to open on ("Kite" when the student asked about kites).
+    initialShape: str = ""
+    showDiagonals: bool = False
 
     @model_validator(mode="before")
     @classmethod

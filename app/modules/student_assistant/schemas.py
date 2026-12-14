@@ -15,6 +15,10 @@ class StudentAssistantChatRequest(BaseModel):
     image_ids: list[str] | None = None
     # Set by the RTC voice server: long lists become a spoken one-question-at-a-time quiz.
     voice_mode: bool = False
+    # Student turned on "Web search": always look the question up on the web.
+    web_search: bool = False
+    # The client shows a "Web search" toggle the tutor can point the student to.
+    web_search_available: bool = False
 
     @model_validator(mode="after")
     def _require_query_or_image(self) -> StudentAssistantChatRequest:

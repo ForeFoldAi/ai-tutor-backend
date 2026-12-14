@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -24,11 +25,13 @@ from app.config import (
     LLM_MODEL,
     LLM_PROVIDER,
     LLM_TEMPERATURE,
+    ANSWER_MODE,
     llm_api_key_for,
     llm_key_pool_for,
     llm_base_url_for,
     llm_fallback_for,
     llm_model_for,
+    model_chat_template_params,
     model_extra_params,
 )
 from app.services import key_pool
@@ -37,10 +40,14 @@ from app.services.token_usage import current_user_id, record_usage, usage_from
 logger = logging.getLogger(__name__)
 
 
-def _track(feature: str, model: str, payload: dict[str, Any], *, in_loop: bool) -> None:
+def _track(feature: str, model: str, payload: dict[str, Any], *, in_loop: bool, mode: str = "") -> None:
     usage = usage_from(payload)
     if not usage:
         return
+    if mode and mode != "fast":
+        from app.services.answer_policy import record_tokens
+
+        record_tokens(mode, sum(usage))
     args = (current_user_id.get(), feature, model, *usage)
     if in_loop:
         asyncio.get_running_loop().run_in_executor(None, record_usage, *args)
@@ -127,6 +134,7 @@ def _payload(
         "temperature": LLM_TEMPERATURE if temperature is None else temperature,
     }
     body.update(model_extra_params(body["model"]))
+    body.update(model_chat_template_params(body["model"]))
     if stream:
         body["stream"] = True
     return body
@@ -160,7 +168,8 @@ def _content_from_response(payload: dict[str, Any]) -> str:
     return _THINK_RE.sub("", strip_emojis(
         payload.get("choices", [{}])[0]
         .get("message", {})
-        .get("content", "")
+        .get("content")
+        or ""  # a reply with no text arrives as "content": null
     )).strip()
 
 
@@ -187,7 +196,9 @@ _MAX_PACE_WAIT_SEC = float(os.environ.get("LLM_MAX_PACE_WAIT_SEC", "3"))
 # A primary key free again within this many seconds is still tried before the secondary provider.
 _PRIMARY_WAIT_SEC = min(_MAX_PACE_WAIT_SEC, float(os.environ.get("LLM_PRIMARY_WAIT_SEC", "2")))
 # One key rejected (revoked, no access, request over its token limit): try the next key.
-_KEY_FAIL_STATUSES = frozenset({401, 403, 413})
+# 402 = the provider account has no credit (OpenRouter / Mistral): same as a dead key — fail over.
+# Without it the "lesson" feature (panel grounding, worked boards) died on OpenRouter 402 every turn.
+_KEY_FAIL_STATUSES = frozenset({401, 402, 403, 413})
 _BAD_KEY_PARK_SEC = 300.0
 
 # Last successful route per feature (no raw secrets) — for Master Admin monitoring.
@@ -389,6 +400,74 @@ def _pace_sync(provider: str = "") -> None:
         time.sleep(delay)
 
 
+@contextlib.contextmanager
+def _mode_scope(mode: str | None):
+    """Set the answer mode (fast / reason / hard) for one request; None keeps the current one."""
+    if not mode:
+        yield
+        return
+    token = ANSWER_MODE.set(mode)
+    try:
+        yield
+    finally:
+        ANSWER_MODE.reset(token)
+
+
+def _failover_model(default: str) -> str:
+    """Model the secondary provider serves when the primary is rate-limited.
+
+    Set LLM_FALLBACK_MODEL to the primary's model as named on the secondary (e.g. the same
+    Qwen on OpenRouter) so a student's session keeps one model, one style and one quality
+    level when Groq's daily or per-minute limit is hit. Unset: the secondary's own model.
+    """
+    return os.environ.get("LLM_FALLBACK_MODEL", "").strip() or default
+
+
+def _hard_routing_on() -> bool:
+    return os.environ.get("ANSWER_HARD_ROUTING", "1").strip().lower() not in ("0", "false", "no")
+
+
+class ThinkFilter:
+    """Drops <think>…</think> from a token stream (providers that inline their reasoning)."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._inside = False
+
+    def feed(self, token: str) -> str:
+        self._buf += token
+        out: list[str] = []
+        while self._buf:
+            if self._inside:
+                end = self._buf.find("</think>")
+                if end < 0:
+                    self._buf = self._buf[-8:]  # keep a possible partial closing tag
+                    return "".join(out)
+                self._buf = self._buf[end + 8 :].lstrip()
+                self._inside = False
+                continue
+            start = self._buf.find("<think>")
+            if start >= 0:
+                out.append(self._buf[:start])
+                self._buf = self._buf[start + 7 :]
+                self._inside = True
+                continue
+            # Hold back a trailing "<", "<th"… that may be the start of a tag.
+            cut = self._buf.rfind("<")
+            if cut >= 0 and "<think>".startswith(self._buf[cut:]):
+                out.append(self._buf[:cut])
+                self._buf = self._buf[cut:]
+            else:
+                out.append(self._buf)
+                self._buf = ""
+            return "".join(out)
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest, self._buf = ("" if self._inside else self._buf), ""
+        return rest
+
+
 def _key_targets(base_url: str, keys: list[str], model: str) -> list[dict[str, str]]:
     """One target per API key (round-robin start, rate-limited keys last)."""
     return [
@@ -411,7 +490,18 @@ def _targets(feature: str) -> list[dict[str, str]]:
     out = soon
     fb = llm_fallback_for(feature)
     if fb and fb["key"]:
-        out = out + _key_targets(fb["base_url"], fb.get("keys") or [fb["key"]], fb["model"])
+        hard = ANSWER_MODE.get() == "hard" and _hard_routing_on()
+        secondary = _key_targets(
+            fb["base_url"], fb.get("keys") or [fb["key"]], fb["model"] if hard else _failover_model(fb["model"])
+        )
+        # A secondary parked for no credit (402) or a bad key stays last: live audit 2026-12-14 saw
+        # every Groq 429 spend an attempt on an OpenRouter key already known to be out of credit.
+        dead = [t for t in secondary if key_pool.seconds_until_ready(t["scope"], t["key"]) > _PRIMARY_WAIT_SEC]
+        secondary = [t for t in secondary if t not in dead]
+        # Hard questions (proofs, unsolved multi-step problems) go to the stronger model first;
+        # the primary stays behind it as the failover.
+        out = secondary + out if hard else out + secondary
+        parked = parked + dead
     # Long rate-limited keys are a last resort: the secondary answers before we retry them.
     return out + parked
 
@@ -423,8 +513,19 @@ def _park(target: dict[str, str], wait: float) -> None:
 
 
 def _target_body(body: dict[str, Any], target: dict[str, str]) -> dict[str, Any]:
-    out = {k: v for k, v in body.items() if k != "reasoning_effort"}
-    return {**out, "model": target["model"], **model_extra_params(target["model"])}
+    # Model-specific knobs belong to the original model: Groq rejects Nemotron's
+    # chat_template_kwargs with 400, which killed every failover from OpenRouter.
+    out = {
+        k: v
+        for k, v in body.items()
+        if k not in ("reasoning_effort", "reasoning_format", "chat_template_kwargs")
+    }
+    return {
+        **out,
+        "model": target["model"],
+        **model_extra_params(target["model"]),
+        **model_chat_template_params(target["model"]),
+    }
 
 
 def _target_request(client: httpx.AsyncClient, target: dict[str, str], body: dict[str, Any], *, stream: bool, timeout: float):
@@ -498,7 +599,7 @@ async def _send_with_retries(
         wait = _retry_wait_sec(resp, attempt)
         if code == 413:
             skip_scopes.add(scope)
-        elif code in (401, 403):
+        elif code in (401, 402, 403):
             _park(target, _BAD_KEY_PARK_SEC)
         else:
             _park(target, wait)
@@ -524,16 +625,20 @@ async def complete(
     empty_fallback: str = "",
     temperature: float | None = None,
     timeout: float | None = None,
+    mode: str | None = None,
 ) -> str:
     ensure_llm_config(feature)
-    body = _payload(messages, feature=feature, max_tokens=max_tokens, temperature=temperature)
-    logger.debug("LLM request feature=%s model=%s max_tokens=%s", feature, body["model"], body["max_tokens"])
-    client_timeout = 60.0 if timeout is None else float(timeout)
-
-    resp = await _send_with_retries(feature, body, timeout=client_timeout)
+    with _mode_scope(mode):
+        body = _payload(messages, feature=feature, max_tokens=max_tokens, temperature=temperature)
+        logger.debug("LLM request feature=%s model=%s max_tokens=%s mode=%s", feature, body["model"], body["max_tokens"], ANSWER_MODE.get())
+        client_timeout = 60.0 if timeout is None else float(timeout)
+        if ANSWER_MODE.get() != "fast":
+            client_timeout = max(client_timeout, 90.0)  # thinking takes longer
+        mode_used = ANSWER_MODE.get()
+        resp = await _send_with_retries(feature, body, timeout=client_timeout)
     resp.raise_for_status()
     data = resp.json()
-    _track(feature, body["model"], data, in_loop=True)
+    _track(feature, body["model"], data, in_loop=True, mode=mode_used)
     text = _content_from_response(data)
     return text or empty_fallback
 
@@ -544,14 +649,19 @@ async def stream(
     feature: str = "chat",
     max_tokens: int | None = None,
     temperature: float | None = None,
+    mode: str | None = None,
 ) -> AsyncIterator[str]:
     ensure_llm_config(feature)
-    body = _payload(
-        messages, feature=feature, max_tokens=max_tokens, stream=True, temperature=temperature
-    )
-    logger.debug("LLM streaming request feature=%s model=%s", feature, body["model"])
-
-    response = await _send_with_retries(feature, body, stream=True)
+    # The mode is applied only while building and sending the request (no yield inside),
+    # so the ContextVar never leaks across the generator's suspension points.
+    with _mode_scope(mode):
+        body = _payload(
+            messages, feature=feature, max_tokens=max_tokens, stream=True, temperature=temperature
+        )
+        logger.debug("LLM streaming request feature=%s model=%s mode=%s", feature, body["model"], ANSWER_MODE.get())
+        mode_used = ANSWER_MODE.get()
+        response = await _send_with_retries(feature, body, stream=True)
+    think = ThinkFilter()
     try:
         response.raise_for_status()
         async for line in response.aiter_lines():
@@ -562,14 +672,17 @@ async def stream(
                 break
             try:
                 chunk = json.loads(data)
-                _track(feature, body["model"], chunk, in_loop=True)
+                _track(feature, body["model"], chunk, in_loop=True, mode=mode_used)
                 delta = chunk["choices"][0]["delta"].get("content", "")
                 if delta:
-                    cleaned = strip_emojis(delta)
+                    cleaned = strip_emojis(think.feed(delta))
                     if cleaned:
                         yield cleaned
             except Exception:
                 continue
+        rest = strip_emojis(think.flush())
+        if rest:
+            yield rest
     finally:
         try:
             await response.aclose()
@@ -583,9 +696,10 @@ def complete_sync(
     feature: str = "lesson",
     max_tokens: int | None = None,
     timeout: float = 180.0,
+    temperature: float | None = None,
 ) -> str:
     ensure_llm_config(feature)
-    body = _payload(messages, feature=feature, max_tokens=max_tokens)
+    body = _payload(messages, feature=feature, max_tokens=max_tokens, temperature=temperature)
     logger.debug(
         "LLM sync request feature=%s model=%s base=%s max_tokens=%s",
         feature,

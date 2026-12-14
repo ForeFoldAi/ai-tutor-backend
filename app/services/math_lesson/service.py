@@ -464,6 +464,25 @@ def safe_finalize_math_answer(
     return clean, lesson
 
 
+_OWN_MATH_RE = re.compile(r"\d\s*(?:[-+×x*/÷=^]|of\b)\s*\d|\d\s*%|[a-z]\s*[=+\-]\s*\d", re.I)
+
+
+def _history_for_visual(query: str, history: list[dict[str, str]] | None) -> list[dict[str, str]] | None:
+    """History only for follow-ups with no maths of their own ("show it", "and the angles?")."""
+    if not history:
+        return None
+    from app.services.math_lesson.visual_catalog import match_query_topic_visualization
+    from app.services.math_lesson.visual_matcher import _VAGUE_PRONOUN_RE
+
+    q = (query or "").strip()
+    # Numbers of its own ("sin 30°", "25% of 80") make it a new question, not a follow-up.
+    if re.search(r"\d", q) or _OWN_MATH_RE.search(q) or match_query_topic_visualization(q):
+        return None
+    if _VAGUE_PRONOUN_RE.search(q) or len(q.split()) <= 4:
+        return history
+    return None
+
+
 def finalize_math_answer(
     answer: str,
     query: str,
@@ -487,13 +506,26 @@ def finalize_math_answer(
         return clean, None
 
     text = match_text(clean, query)
+    # Earlier turns may pick the visual only when the STUDENT's words are a vague follow-up
+    # ("show it", "why?"). The matcher judged vagueness on answer + question, so "This is a simple
+    # addition problem" in the answer pulled a quadrilateral lab into "1+2+3+4+5" (2026-12-14).
     catalog = (
         build_fallback_math_lesson(
-            text, class_level, conversation_history=conversation_history
+            text, class_level, conversation_history=_history_for_visual(query, conversation_history)
         )
         if allow_fallback
         else None
     )
+    # Nothing in the question or answer names a topic: the per-class default ("Graphs" for every
+    # Class 8 question, "Fractions" for Class 5) only misleads. Show no fallback panel instead.
+    if catalog is not None:
+        from app.services.math_lesson.visual_catalog import names_math_topic
+        from app.services.math_lesson.visual_matcher import build_visualization_query
+
+        if not names_math_topic(
+            build_visualization_query(text, _history_for_visual(query, conversation_history)), class_level
+        ):
+            catalog = None
     # The answer often ties the topic back to the chapter ("triangles help us understand
     # quadrilaterals"); when the question names its own topic, the question picks the visual.
     query_led = False
@@ -502,8 +534,12 @@ def finalize_math_answer(
 
         asked = match_query_topic_visualization(query, class_level)
         asked_type = ((asked or {}).get("visualization") or {}).get("visualizationType")
-        if asked_type and asked_type != (catalog.get("visualization") or {}).get("visualizationType"):
-            catalog, query_led = asked, True
+        if asked_type:
+            # The question names its topic ("hypotenuse"): that visual wins, even when the
+            # answer's arithmetic ("6² + 8²") would otherwise pull in an exponent panel.
+            query_led = True
+            if asked_type != (catalog.get("visualization") or {}).get("visualizationType"):
+                catalog = asked
             if lesson is not None and (lesson.get("visualization") or {}).get("visualizationType") != asked_type:
                 lesson = None
     # Soft-merge only when first fence is weak — resolve_grounded_panel is source of truth.
@@ -523,7 +559,59 @@ def finalize_math_answer(
     if grounded is None:
         return clean, None
     lesson = apply_math_lesson_display_policy(grounded, query)
+    lesson = _seed_sliders_from_question(lesson, query)
     return clean, inject_sympy_algebra_steps(lesson, query, class_level)
+
+
+# Panels whose sliders map, in order, to the numbers a student's problem states.
+_SEEDABLE = {"pythagoras": ("a", "b")}
+
+
+_QUAD_SHAPES = (
+    ("Kite", r"kites?"),
+    ("Trapezium", r"trapezi(?:um|ums|a)|trapezoids?"),
+    ("Rhombus", r"rhombus(?:es)?|rhombi"),
+    ("Square", r"squares?"),
+    ("Rectangle", r"rectangles?"),
+    ("Parallelogram", r"parallelograms?"),
+)
+
+
+def _quad_shape_from_question(query: str) -> str:
+    """The shape the question is about: the first one it names ("is every square a rhombus?" -> Square)."""
+    best = ("", 10**9)
+    for name, pat in _QUAD_SHAPES:
+        m = re.search(rf"\b(?:{pat})\b", query or "", re.I)
+        if m and m.start() < best[1]:
+            best = (name, m.start())
+    return best[0]
+
+
+def _seed_sliders_from_question(lesson: dict[str, Any] | None, query: str) -> dict[str, Any] | None:
+    """Open the panel on the student's own numbers ("sides 6 cm and 8 cm" -> a=6, b=8)."""
+    viz = (lesson or {}).get("visualization") or {}
+    if viz.get("visualizationType") == "quadrilateral-morph":
+        shape = _quad_shape_from_question(query)
+        if shape:
+            viz["initialShape"] = shape
+        if re.search(r"\bdiagonals?\b", query or "", re.I):
+            viz["showDiagonals"] = True
+        return lesson
+    ids = _SEEDABLE.get(str(viz.get("visualizationType") or ""))
+    if not ids:
+        return lesson
+    nums = [float(n) for n in re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)(?![\w.])", query or "")]
+    if len(nums) != len(ids) or any(n <= 0 for n in nums):
+        return lesson
+    by_id = {s.get("id"): s for s in viz.get("sliders") or [] if isinstance(s, dict)}
+    if not all(i in by_id for i in ids):
+        return lesson
+    for sid, value in zip(ids, nums):
+        sl = by_id[sid]
+        sl["default"] = value
+        if float(sl.get("max") or 0) < value:
+            sl["max"] = max(value * 2, value + 5)
+    return lesson
 
 
 def extract_math_lesson_from_answer(answer: str) -> tuple[str, dict[str, Any] | None]:

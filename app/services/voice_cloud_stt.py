@@ -19,6 +19,7 @@ from app.services import key_pool
 
 from app.services.voice_stt_postprocess import (
     is_meaningful_voice_transcript,
+    is_numeric_answer,
     postprocess_voice_transcript,
 )
 
@@ -45,6 +46,10 @@ _STOCK_HALLUCINATIONS = frozenset({
 def _hallucinated_segment(seg: dict) -> bool:
     no_speech = float(seg.get("no_speech_prob", 0.0))
     logprob = float(seg.get("avg_logprob", -0.5))
+    if is_numeric_answer(seg.get("text") or ""):
+        # A bare "six" or "15" is short and context-free, so it decodes with a weak logprob
+        # and a raised no_speech_prob; Whisper does not hallucinate digits on silence.
+        return no_speech > 0.8 and logprob < -1.0
     if no_speech > 0.6 or logprob < -1.0:
         return True
     if no_speech > 0.3 and logprob < -0.5:

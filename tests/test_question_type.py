@@ -113,7 +113,8 @@ def test_science_calculate_not_capped_at_direct_tokens():
     assert limit > _DIRECT_ANSWER_TOKEN_LIMIT
 
 
-def test_mathematics_prompt_eight_section_format():
+def test_mathematics_prompt_eight_section_format(monkeypatch):
+    monkeypatch.setenv("LEAN_ANSWER_PROMPT", "0")  # the original long template
     instruction, length, interaction, structure, closing = _apply_mathematics_prompt_overrides(
         subject_name="Mathematics",
         answer_type="stepwise",
@@ -137,6 +138,60 @@ def test_mathematics_prompt_eight_section_format():
     assert "Step-by-Step Solution" not in structure
     assert "🎯" not in structure
     assert "all sections in order" in closing
+
+
+def test_mathematics_prompt_lean_format():
+    instruction, length, interaction, structure, closing = _apply_mathematics_prompt_overrides(
+        subject_name="Mathematics",
+        answer_type="stepwise",
+        heading_scope=None,
+        class_level="CLASS_9",
+        question_type="problem-solving",
+        instruction="plain",
+        length_policy="short",
+        interaction_policy="generic",
+        explanation_structure="",
+        user_closing="write now",
+    )
+    for section in ("**To Find**", "**The Formula**", "**Solution**", "**Quick Check**", "**Final Answer**"):
+        assert section in structure
+    assert "work the whole problem out" in structure
+    assert "Practice Question" in interaction and "Practice Question" in closing
+    assert "math-lesson" not in structure + interaction + closing
+
+
+def test_lean_prompt_is_short_and_has_no_visual_json():
+    from app.services.chat_service.prompts import _build_chat_messages
+
+    msgs = _build_chat_messages(
+        "A train travels 60 km/h for 3.5 hours then 45 km/h for 2 hours. What is the average speed?",
+        "CONTEXT",
+        class_level="CLASS_8",
+        board="CBSE",
+        subject_name="Mathematics",
+        chapter="Ch 1",
+        student_name="Asha",
+        turn_guidance=None,
+    )
+    system, user = msgs[0]["content"], msgs[-1]["content"]
+    assert len(system.split()) < 1300  # was ~2,550 words
+    assert "math-lesson" not in system + user
+    assert "Think first" in system
+
+
+def test_old_assistant_replies_are_trimmed_in_history():
+    from app.services.chat_service.prompts import _build_chat_messages
+
+    long_reply = "word " * 600
+    history = []
+    for i in range(4):
+        history += [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": long_reply}]
+    msgs = _build_chat_messages(
+        "and next?", "CONTEXT", subject_name="Science", class_level="CLASS_8", conversation_history=history,
+        turn_guidance=None,
+    )
+    replies = [m["content"] for m in msgs if m["role"] == "assistant"]
+    assert len(replies[0]) < 1300 and len(replies[-1]) > 2500
 
 
 def test_mathematics_prompt_short_answer_skips_template():

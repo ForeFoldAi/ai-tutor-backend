@@ -223,3 +223,78 @@ def test_resolve_prefers_gated_catalog_when_pass2_disabled():
     )
     assert panel is not None
     assert panel["visualization"]["visualizationType"] == "area-resizer"
+
+
+_LABELLED_ANSWER = (
+    "In Class 8, Chapter 3, step 1: a box of mass 2 kg is pushed with 15 N force over an "
+    "area of 0.5 m2. Pressure = 15/0.5 = 30 Pa. See Fig. 2.7 on page 34."
+)
+_PRESSURE_PANEL = {
+    "experiment": {
+        "experimentType": "force-pressure-lab",
+        "sliders": [
+            {"id": "force", "label": "Force", "min": 1, "max": 200, "default": 20, "unit": "N"},
+            {"id": "area", "label": "Area", "min": 1, "max": 500, "default": 100, "unit": "cm²"},
+            {"id": "friction", "label": "Roughness", "min": 0, "max": 10, "default": 3, "unit": ""},
+        ],
+    }
+}
+
+
+def test_label_numbers_are_not_quantities():
+    """'Class 8', 'Chapter 3', 'Fig. 2.7', 'page 34', 'step 1' must never seed sliders."""
+    assert extract_answer_numbers(_LABELLED_ANSWER) == [2.0, 15.0, 0.5, 30.0]
+
+
+def test_sliders_take_unit_matched_values_only():
+    panel = should_emit_panel(_PRESSURE_PANEL, _LABELLED_ANSWER, kind="science", query="pressure")
+    sl = {s["id"]: s for s in panel["experiment"]["sliders"]}
+    assert sl["force"]["default"] == 15.0
+    assert sl["area"]["default"] == 5000.0  # 0.5 m² in the slider's cm²
+    assert sl["area"]["max"] >= 5000.0
+    assert sl["friction"]["default"] == 3  # nothing in the answer fits → template default
+
+
+def test_quadratic_coefficients_from_polynomial_only():
+    from app.services.interactive_grounding import _quadratic_coefficients
+
+    assert _quadratic_coefficients("Solve x² − 3x + 2 = 0") == [1.0, -3.0, 2.0]
+    assert _quadratic_coefficients("2x^2 + 5 = 0") == [2.0, 0.0, 5.0]
+    assert _quadratic_coefficients("Class 8 chapter 4 has 3 examples") is None
+
+
+def test_incidental_angle_does_not_set_incidence_slider():
+    from app.services.interactive_grounding import ground_sliders
+    from app.services.science_experiment.visual_catalog import build_for_type
+
+    panel = build_for_type("light-optics-bench", "CLASS_8")
+    out = ground_sliders(panel, "The normal is an imaginary line drawn at 90° to the mirror surface.")
+    angle = next(s for s in out["experiment"]["sliders"] if s["id"] == "angle")
+    assert angle["default"] != 90
+    out = ground_sliders(panel, "Here the angle of incidence is 35° so the reflected ray leaves at 35°.")
+    angle = next(s for s in out["experiment"]["sliders"] if s["id"] == "angle")
+    assert angle["default"] == 35
+
+
+def test_friction_question_gets_the_roughness_lab():
+    from app.services.science_experiment.experiment_catalog import match_science_experiment
+
+    exp = match_science_experiment("show me friction on rough and smooth surfaces", "CLASS_8")["experiment"]
+    assert exp["experimentType"] == "friction-lab"
+    assert any(s["id"] == "roughness" for s in exp["sliders"])
+
+
+def test_trapezium_area_panel_and_letter_variables():
+    from app.services.interactive_grounding import ground_sliders
+    from app.services.math_lesson.visual_catalog import match_math_visualization as m
+
+    p = m("find the area of a trapezium with parallel sides 10 cm and 6 cm and height 4 cm", "CLASS_8")
+    assert p["visualization"]["title"] == "Area of a Trapezium"
+    out = ground_sliders(p, "parallel side $a = 10$ cm, $b = 6$ cm and height $h = 4$ cm")
+    assert [(s["id"], s["default"]) for s in out["visualization"]["sliders"]] == [("a", 10), ("b", 6), ("h", 4)]
+    assert m("what are the properties of a trapezium", "CLASS_8")["visualization"]["visualizationType"] == "quadrilateral-morph"
+
+    p = m("show me the Pythagoras theorem with a 5, 12, 13 triangle", "CLASS_8")
+    out = ground_sliders(p, "Here $a = 5$, $b = 12$ and $c = 13$.")
+    vals = {s["id"]: (s["default"], s["max"]) for s in out["visualization"]["sliders"]}
+    assert vals["a"][0] == 5 and vals["b"][0] == 12 and vals["b"][1] >= 12

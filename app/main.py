@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 logger = logging.getLogger(__name__)
 # Keepalive cadence for NDJSON answer streams (voice server idle-times-out at 20 s).
@@ -12,17 +12,18 @@ _STREAM_HEARTBEAT_SEC = float(os.environ.get("STREAM_HEARTBEAT_SEC", "5"))
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.services.document_service import process_document
 from app.services.vector_service import create_vector_store, load_vector_store
 from app.config import RETRIEVAL_K
 from app.services.chat_service import chapter_aware_qa, chapter_aware_qa_stream, get_qa_chain
+from app.core.chat_rate_limit import check_chat_rate_limit
 from app.core.student_messages import ANSWER_NOT_IN_CHAPTER, CHAT_ANSWER_FAILED, PDF_ONLY
 from app.services.query_match import document_page, keyword_match_score
 from app.voice_api import router as voice_router
 from app.voice_ws import ws_router
 from app.modules.auth.router import router as auth_router
-from app.modules.auth.signup.router import router as signup_router
+from app.modules.auth.signup.router import router as signup_router, admin_router as signup_admin_router
 from app.modules.auth.dependencies import get_current_user
 from app.modules.users.models import User
 from app.modules.auth.bootstrap import seed_test_users_if_missing
@@ -59,6 +60,19 @@ init_sentry()
 app = FastAPI()
 
 vectorstore = None
+# A student's own uploaded PDF (general /ai-tutor chat) stays theirs: one store per user,
+# never the shared default index (that leaked one student's PDF into everyone's answers).
+_USER_VECTORSTORES: "dict[int, object]" = {}
+_USER_VECTORSTORE_CAP = 200
+
+
+def _store_for_user(user_id: int | None):
+    global vectorstore
+    if user_id is not None and user_id in _USER_VECTORSTORES:
+        return _USER_VECTORSTORES[user_id]
+    if vectorstore is None:
+        vectorstore = load_vector_store()
+    return vectorstore
 
 
 @app.get("/health")
@@ -93,9 +107,13 @@ app.add_middleware(UsageUserMiddleware)
 app.add_middleware(MonitoringMetricsMiddleware)
 
 app.include_router(voice_router)
-app.include_router(ws_router)      # WebSocket: /ws/voice
+# Retired FastAPI voice websocket (/ws/voice): voice runs on the Nest RTC server now.
+# Kept behind a flag for old clients only; off by default so it is not open attack surface.
+if os.environ.get("ENABLE_LEGACY_WS_VOICE", "false").lower() in ("1", "true", "yes"):
+    app.include_router(ws_router)
 app.include_router(auth_router)
 app.include_router(signup_router)
+app.include_router(signup_admin_router)
 app.include_router(catalog_router)
 app.include_router(textbook_catalog_router)
 app.include_router(student_catalog_router)
@@ -201,6 +219,16 @@ def _startup() -> None:
     threading.Thread(target=_warm_tts, daemon=True).start()
     threading.Thread(target=_warm_whisper, daemon=True).start()
     threading.Thread(target=_warm_embeddings, daemon=True).start()
+
+    def _warm_reranker():
+        try:
+            from app.services.hybrid_retrieval import warm_reranker
+
+            warm_reranker()
+        except Exception as exc:
+            logger.warning("Reranker pre-warm failed (non-fatal): %s", exc)
+
+    threading.Thread(target=_warm_reranker, daemon=True).start()
     threading.Thread(target=_warm_multimodal, daemon=True).start()
     threading.Thread(target=_warm_voice_protection, daemon=True).start()
 
@@ -435,19 +463,24 @@ class ChapterChatRequest(BaseModel):
     affect_trajectory: list[str] | None = None
     # Standing "keep it short" (both modes) and the text tutor's open quiz, echoed back in "done".
     prefers_short: bool = False
+    # Adaptive difficulty from the voice tutor (1 easy … 5 hard) and the current streak (Phase 4 #20).
+    difficulty: int | None = None
+    correct_streak: int = 0
+    wrong_streak: int = 0
     quiz_state: dict | None = None
+    # Which part of a long whole-chapter walkthrough to teach (Continue button; 1-based).
+    overview_part: int | None = None
 
 
-def _fallback_answer_from_docs(query: str):
+def _fallback_answer_from_docs(query: str, store=None):
     """
     If local Llama GGUF model is missing, answer from retrieved document chunks
     directly so PDF Q&A can still work.
     """
-    global vectorstore
-    if vectorstore is None:
+    if store is None:
         return ANSWER_NOT_IN_CHAPTER
 
-    retriever = vectorstore.as_retriever(search_kwargs={"k": RETRIEVAL_K})
+    retriever = store.as_retriever(search_kwargs={"k": RETRIEVAL_K})
     docs = retriever.invoke(query)
     if not docs:
         return ANSWER_NOT_IN_CHAPTER
@@ -476,41 +509,50 @@ def _fallback_answer_from_docs(query: str):
     return snippet
 
 
-async def tutor_qa_answer_for_query(query: str) -> tuple[str, str | None]:
+async def tutor_qa_answer_for_query(query: str, user_id: int | None = None) -> tuple[str, str | None]:
     """
     Same logic as ``POST /chat`` for producing the answer string.
 
     Returns ``(answer, retrieval_warning)``. ``retrieval_warning`` is set when
     Mistral is unavailable (missing API key) and the retrieval-only fallback was used.
     """
-    global vectorstore
-    if vectorstore is None:
-        vectorstore = load_vector_store()
+    store = _store_for_user(user_id)
 
     try:
-        qa_chain = get_qa_chain(vectorstore)
+        qa_chain = get_qa_chain(store)
         text = (qa_chain.run(query) or "").strip()
         return text, None
     except FileNotFoundError as e:
-        text = (_fallback_answer_from_docs(query) or "").strip()
+        text = (_fallback_answer_from_docs(query, store) or "").strip()
         return text, str(e)
 
 
 @app.post("/upload")
-async def upload_pdf(file: UploadFile = File(...)):
-    global vectorstore
+async def upload_pdf(
+    _current_user: Annotated[User, Depends(get_current_user)],
+    file: UploadFile = File(...),
+):
 
     filename = file.filename or "document.pdf"
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail=PDF_ONLY)
 
-    file_path = f"temp_{file.filename}"
-    with open(file_path, "wb") as f:
+    # Never build the path from the client filename ("../x.pdf" would write outside the cwd).
+    import tempfile
+
+    fd, file_path = tempfile.mkstemp(prefix="upload_", suffix=".pdf")
+    with os.fdopen(fd, "wb") as f:
         f.write(await file.read())
 
     try:
         docs = process_document(file_path)
-        vectorstore = create_vector_store(docs)
+        if len(_USER_VECTORSTORES) >= _USER_VECTORSTORE_CAP and _current_user.id not in _USER_VECTORSTORES:
+            _USER_VECTORSTORES.pop(next(iter(_USER_VECTORSTORES)))
+        # In-memory and per user: create_vector_store() writes into the shared Qdrant
+        # "langchain" collection (or wipes the Chroma folder), which is not safe for uploads.
+        from app.services.vector_service import InMemoryDocVectorStore
+
+        _USER_VECTORSTORES[int(_current_user.id)] = InMemoryDocVectorStore(docs)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to process PDF: {e}")
     finally:
@@ -527,8 +569,12 @@ async def upload_pdf(file: UploadFile = File(...)):
 
 
 @app.post("/chat")
-async def chat(req: ChatRequest):
-    response, warning = await tutor_qa_answer_for_query(req.query)
+async def chat(
+    req: ChatRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    check_chat_rate_limit(_current_user.id)
+    response, warning = await tutor_qa_answer_for_query(req.query, int(_current_user.id))
     if warning is not None:
         return {
             "answer": response,
@@ -547,7 +593,16 @@ async def chapter_chat(
     optionally filtered to the selected chapter IDs."""
     if not (req.query or "").strip() and not (req.image_ids or []):
         raise HTTPException(status_code=400, detail="Please type a question or attach an image.")
-    collection = f"{req.board}_{req.class_level}_{req.subject_name}".replace(" ", "_")
+    from app.modules.student_learning.chapter_access import assert_chapter_access_new_session
+
+    assert_chapter_access_new_session(_current_user, req.chapter_ids)
+    if not req.images_only:
+        check_chat_rate_limit(_current_user.id)
+    from app.services.chapter_collection import resolve_chat_collection
+
+    collection = resolve_chat_collection(
+        req.board, req.class_level, req.subject_name, req.chapter_ids
+    )
     logger.debug(
         "[CHAT] collection=%r chapter_ids=%s query=%r",
         collection, req.chapter_ids, (req.query or "")[:80],
@@ -589,6 +644,44 @@ async def chapter_chat(
     }
 
 
+class AnswerFeedbackRequest(BaseModel):
+    """Thumbs up / down on one tutor answer (Phase 6, item 28)."""
+
+    rating: Literal["up", "down"]
+    question: str = Field(default="", max_length=2000)
+    answer: str = Field(default="", max_length=8000)
+    previous_answer: str = Field(default="", max_length=8000)
+    note: str = Field(default="", max_length=500)
+    subject_name: str | None = None
+    class_level: str | None = None
+    chapter: str | None = None
+    channel: Literal["chat", "voice"] = "chat"
+
+
+@app.post("/auth/chat/feedback")
+async def answer_feedback(
+    req: AnswerFeedbackRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Thumbs-down answers go to the problem log, which feeds the test set (scripts/eval)."""
+    from app.services import problem_log
+
+    logger.info("[FEEDBACK] rating=%s channel=%s subject=%s", req.rating, req.channel, req.subject_name)
+    if req.rating == "down":
+        problem_log.record(
+            ["thumbs_down"],
+            query=req.question,
+            answer=req.answer,
+            previous_answer=req.previous_answer,
+            subject=req.subject_name or "",
+            class_level=req.class_level or "",
+            chapter=req.chapter or "",
+            channel=req.channel,
+            note=req.note,
+        )
+    return {"ok": True}
+
+
 @app.post("/auth/chat/stream")
 async def chapter_chat_stream(
     req: ChapterChatRequest,
@@ -604,14 +697,21 @@ async def chapter_chat_stream(
       {"type":"science_experiment","experiment":{...},"clean_answer":"..."}  (science subjects)
       {"type":"done"}
     """
-    collection = f"{req.board}_{req.class_level}_{req.subject_name}".replace(" ", "_")
+    if not (req.query or "").strip() and not (req.image_ids or []):
+        raise HTTPException(status_code=400, detail="Please type a question or attach an image.")
+    from app.modules.student_learning.chapter_access import assert_chapter_access_new_session
+
+    assert_chapter_access_new_session(_current_user, req.chapter_ids)
+    check_chat_rate_limit(_current_user.id)
+    from app.services.chapter_collection import resolve_chat_collection
+
+    collection = resolve_chat_collection(
+        req.board, req.class_level, req.subject_name, req.chapter_ids
+    )
     logger.debug(
         "[STREAM] collection=%r chapter_ids=%s query=%r",
         collection, req.chapter_ids, (req.query or "")[:80],
     )
-
-    if not (req.query or "").strip() and not (req.image_ids or []):
-        raise HTTPException(status_code=400, detail="Please type a question or attach an image.")
 
     async def ndjson_generator():
         pending: list[bytes] = []
@@ -691,6 +791,11 @@ async def chapter_chat_stream(
                 if not nxt.done():
                     nxt.cancel()
 
+        from app.services.answer_layouts import learner_level_var
+
+        learner_level_var.set(
+            (req.difficulty, req.correct_streak, req.wrong_streak) if req.difficulty else None
+        )
         try:
             async for token in with_heartbeat(chapter_aware_qa_stream(
                 req.query or "",
@@ -725,6 +830,7 @@ async def chapter_chat_stream(
                 student_user_id=int(_current_user.id),
                 prefers_short=req.prefers_short,
                 quiz_state=req.quiz_state,
+                overview_part=req.overview_part,
             )):
                 while pending:
                     yield pending.pop(0)
@@ -749,6 +855,10 @@ async def chapter_chat_stream(
                             "affect_primary",
                             "affect_trajectory",
                             "quiz_expected",
+                            "sources",
+                            "grounded",
+                            "llm_failed",
+                            "topic_tag",
                         )
                         if k in voice_meta
                     }
@@ -757,7 +867,20 @@ async def chapter_chat_stream(
                 done_payload.update(
                     {
                         k: voice_meta[k]
-                        for k in ("quiz_state", "explained_points", "prefers_short")
+                        for k in (
+                            "quiz_state",
+                            "explained_points",
+                            "prefers_short",
+                            "overview_next_part",
+                            "overview_parts",
+                            "sources",
+                            "grounded",
+                            "llm_failed",
+                            "topic_tag",
+                            "equations_checked",
+                            "equations_verified",
+                            "math_engine_solved",
+                        )
                         if k in voice_meta
                     }
                 )

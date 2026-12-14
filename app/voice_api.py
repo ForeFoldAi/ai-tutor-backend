@@ -79,7 +79,10 @@ def health() -> dict[str, str]:
 
 
 class ChatVoiceRequest(BaseModel):
-    message: str
+    message: str = Field(max_length=40000)
+
+
+_CHAT_VOICE_MAX_CHARS = 6000
 
 
 async def _chat_voice_mp3_stream(text: str) -> AsyncIterator[bytes]:
@@ -107,7 +110,10 @@ async def _chat_voice_mp3_stream(text: str) -> AsyncIterator[bytes]:
 
 
 @router.post("/chat-voice")
-async def chat_voice(req: ChatVoiceRequest):
+async def chat_voice(
+    req: ChatVoiceRequest,
+    _authorized: Annotated[None, Depends(authorize_voice_tts)],
+):
     """
     Stream assistant text to MP3 via Edge TTS (read-aloud in text chat).
 
@@ -116,6 +122,11 @@ async def chat_voice(req: ChatVoiceRequest):
     text = req.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail=EMPTY_VOICE_MESSAGE)
+    # Read-aloud is for one tutor answer, not an open TTS proxy: cap at a sentence boundary.
+    if len(text) > _CHAT_VOICE_MAX_CHARS:
+        cut = text[:_CHAT_VOICE_MAX_CHARS]
+        end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+        text = cut[: end + 1] if end > _CHAT_VOICE_MAX_CHARS // 2 else cut
 
     return StreamingResponse(
         _chat_voice_mp3_stream(text),
@@ -381,6 +392,7 @@ async def chapter_voice_stream(req: ChapterVoiceRequest, authorization: str = He
     # token, not a client-supplied field — so this fallback path personalizes
     # (learner profile / LIA guidance) exactly like the WebSocket path does.
     token = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    payload: dict | None = None
     if token:
         try:
             from app.core.security import decode_token
@@ -388,7 +400,16 @@ async def chapter_voice_stream(req: ChapterVoiceRequest, authorization: str = He
             payload = decode_token(token)
             req.student_key = str(payload.get("sub") or "") or req.student_key
         except Exception:
-            pass
+            payload = None
+    # Student signed in on another device since: refuse, same as every other authenticated route.
+    if payload is not None:
+        import asyncio
+
+        from app.core.student_messages import SESSION_REPLACED
+        from app.modules.auth.single_session import payload_session_replaced
+
+        if await asyncio.to_thread(payload_session_replaced, payload):
+            raise HTTPException(status_code=401, detail=SESSION_REPLACED)
     return StreamingResponse(
         _chapter_voice_stream_generate(req),
         media_type="application/octet-stream",
@@ -397,8 +418,11 @@ async def chapter_voice_stream(req: ChapterVoiceRequest, authorization: str = He
 
 
 @router.post("/voice-stream")
-async def general_voice_stream(req: ChapterVoiceRequest):
-    """Unauthenticated/general voice stream fallback (same framed protocol)."""
+async def general_voice_stream(
+    req: ChapterVoiceRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """General voice stream fallback (same framed protocol). Requires a signed-in user."""
     return StreamingResponse(
         _chapter_voice_stream_generate(req),
         media_type="application/octet-stream",
@@ -425,6 +449,8 @@ class TtsPcmRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     voice: str | None = None
     gender: str | None = None
+    # Percent change in speaking rate: -15 when the student says "slower" (Phase 3 #17).
+    rate_offset: int = Field(default=0, ge=-50, le=50)
 
 
 def _mp3_to_pcm16(mp3: bytes, rate: int = 16000) -> bytes:
@@ -463,9 +489,14 @@ async def voice_tts_pcm(
     """
     from app.services import edge_tts_service as edge
 
+    from app.services.tts_sanitize import sanitize_for_tts
+
     voice = edge.voice_for_gender(req.gender, req.voice) or edge.PRIMARY_VOICE
+    # Never read markdown aloud ("star star refraction"): the voice answer streams in
+    # sentence chunks that can still carry **bold**, list markers or LaTeX.
+    spoken = sanitize_for_tts(req.text) or req.text
     try:
-        mp3 = await edge.synthesize_mp3(req.text, voice=voice)
+        mp3 = await edge.synthesize_mp3(spoken, voice=voice, rate_offset=req.rate_offset)
     except Exception:
         logger.exception("edge tts synthesis failed")
         raise HTTPException(status_code=502, detail="tts_failed")
@@ -559,6 +590,7 @@ def protection_metrics() -> dict:
 
 @router.post("/voice/barge-check")
 async def voice_barge_check(
+    _current_user: Annotated[User, Depends(get_current_user)],
     audio: UploadFile = File(...),
     transcript: str = Form(default=""),
     recent_ai_speech: str = Form(default=""),
@@ -738,7 +770,10 @@ async def auth_voice_session_end(voice_session_id: str = Form(default="")):
 
 
 @router.post("/voice-session-end")
-async def voice_session_end(voice_session_id: str = Form(default="")):
+async def voice_session_end(
+    _current_user: Annotated[User, Depends(get_current_user)],
+    voice_session_id: str = Form(default=""),
+):
     from app.services.voice_session_profile import clear_session_voice
 
     sid = (voice_session_id or "").strip()

@@ -42,12 +42,14 @@ def test_partial_credit_and_score():
     assert qg.spoken_score(1.5) == "1 and a half"
 
 
-def test_second_miss_reveals_uncertain_costs_nothing():
+def test_third_miss_reveals_uncertain_costs_nothing():
     s = _state()
     s = qg.apply_grades(s, [{"index": 2, "grade": "UNCERTAIN", "note": ""}])
     assert s["items"][2]["attempts"] == 0 and not s["items"][2]["done"]
     s = qg.apply_grades(s, [{"index": 2, "grade": "INCORRECT", "note": ""}])
     assert s["items"][2]["attempts"] == 1 and not s["items"][2]["done"]
+    s = qg.apply_grades(s, [{"index": 2, "grade": "INCORRECT", "note": ""}])
+    assert s["items"][2]["attempts"] == 2 and not s["items"][2]["done"]
     s = qg.apply_grades(s, [{"index": 2, "grade": "INCORRECT", "note": "Cholas"}])
     assert s["items"][2]["done"] and s["items"][2]["revealed"]
 

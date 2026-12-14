@@ -22,11 +22,18 @@ from app.services.llm_client import strip_emojis
 
 logger = logging.getLogger(__name__)
 
+# The shrink / expand passes are a second LLM call AFTER the student has already read (or
+# heard) the streamed answer: the text visibly swaps, voice speaks the stale version, and
+# the extra call spends the same rate-limited quota as the next student's answer.
+# Length is steered by the prompt instead. Set CHAT_POST_REWRITE=true to bring them back.
+_POST_REWRITE = os.environ.get("CHAT_POST_REWRITE", "false").lower() in ("1", "true", "yes")
+
 
 _DIRECT_ANSWER_MAX_WORDS = 100
 
 
-_DIRECT_ANSWER_TOKEN_LIMIT = 160
+# 160 cut answers mid-sentence and dropped the closing check question (eval 2026-11-23).
+_DIRECT_ANSWER_TOKEN_LIMIT = 240
 
 
 _MAIN_SECTION_TOKEN_LIMIT = 700
@@ -39,8 +46,10 @@ _STRUCTURED_HEADER_RE = re.compile(
 )
 
 
+# A pasted caption ("Fig. 1.7—River water…", "Fig. 1.7: …", "Fig 1.7") — not a prose sentence
+# that happens to start with a figure ("Fig. 2.7 is not in this chapter. Would you like…?").
 _FIG_CAPTION_LINE_RE = re.compile(
-    r"^\s*Fig\.?\s*\d+(?:\.\d+)*\s*(?:[.:—–-]\s*)?.+$",
+    r"^\s*Fig(?:ure)?\.?\s*\d+(?:\.\d+)*(?!\.?\d)\s*(?:(?:[.:—–-]|\s[-–—])\s*[^?]*)?$",
     re.I,
 )
 
@@ -129,9 +138,17 @@ def _answer_word_count(text: str) -> int:
     return len((text or "").split())
 
 
-def _direct_answer_needs_shrink(answer: str) -> bool:
+_STEPS_RE = re.compile(r"(?m)^\s*(?:step\s*\d+|\d+[.)])\s+|\$\$|\\\[", re.I)
+
+
+def _direct_answer_needs_shrink(answer: str, query: str = "") -> bool:
+    # Worked steps and equations are the answer — never cut them down (Phase 2, item 7).
+    if _STEPS_RE.search(answer or ""):
+        return False
+    from app.services.answer_layouts import direct_word_cap
+
     wc = _answer_word_count(answer)
-    if wc > _DIRECT_ANSWER_MAX_WORDS:
+    if wc > direct_word_cap(query) + 25:
         return True
     return bool(_STRUCTURED_HEADER_RE.search(answer or ""))
 
@@ -146,12 +163,17 @@ def _mistral_token_limit_for_answer_type(
     from app.config import MATH_CHAT_MAX_TOKENS
     from app.modules.student_learning.topic_progress import is_chapter_topics_list_query
     from app.services.section_heading import HeadingScope
+    from app.services.chapter_scope import is_gap_check_query
     from app.services.voice_chapter_vocab import is_chapter_overview_request
 
     if isinstance(heading_scope, HeadingScope) and heading_scope.is_main_section:
         return _MAIN_SECTION_TOKEN_LIMIT
-    # Whole-chapter walkthrough / topic inventory need more than a short-answer budget.
-    if query and (is_chapter_overview_request(query) or is_chapter_topics_list_query(query)):
+    # Whole-chapter walkthrough, gap check, and topic inventory need more than a short-answer budget.
+    if query and (
+        is_chapter_overview_request(query)
+        or is_chapter_topics_list_query(query)
+        or is_gap_check_query(query)
+    ):
         return _MAIN_SECTION_TOKEN_LIMIT
     # Math answers must include ```math-lesson``` JSON — 160 tokens cuts it off
     # and the incomplete fence wipes the reply ("Sorry — something went wrong").
@@ -163,7 +185,9 @@ def _mistral_token_limit_for_answer_type(
     if detect_question_type(query) == "problem-solving" or answer_type == "stepwise":
         return _MAIN_SECTION_TOKEN_LIMIT
     if _structure_tier(answer_type) == "direct":
-        return _DIRECT_ANSWER_TOKEN_LIMIT
+        from app.services.answer_layouts import direct_token_cap
+
+        return direct_token_cap(query) if query else _DIRECT_ANSWER_TOKEN_LIMIT
     return None
 
 
@@ -200,6 +224,16 @@ async def _finalize_direct_answer(
             return text.strip()
         return strip_embedded_figure_lines(text.strip())
 
+    from app.modules.student_learning.topic_progress import is_chapter_topics_list_query
+    from app.services.chapter_scope import is_gap_check_query
+    from app.services.voice_chapter_vocab import is_chapter_overview_request
+
+    if query and (
+        is_chapter_overview_request(query)
+        or is_chapter_topics_list_query(query)
+        or is_gap_check_query(query)
+    ):
+        return _finish(answer)
     if isinstance(heading_scope, HeadingScope) and heading_scope.is_main_section:
         return _finish(answer)
     if _is_mathematics_subject(subject_name) and answer_type not in (
@@ -231,7 +265,7 @@ async def _shrink_overlong_direct_answer(
     query: str,
 ) -> str:
     """One retry when the model ignores direct-answer length / format rules."""
-    if not _direct_answer_needs_shrink(answer):
+    if not _POST_REWRITE or not _direct_answer_needs_shrink(answer, query):
         return answer
     logger.info(
         "Direct answer too long or structured (%d words); shrinking for query=%r",
@@ -271,6 +305,9 @@ async def _expand_short_answer(
 ) -> str:
     """One retry when the model stops too early despite length instructions."""
     from app.services.section_heading import HeadingScope
+
+    if not _POST_REWRITE:
+        return answer
 
     if isinstance(heading_scope, HeadingScope) and heading_scope.is_main_section:
         return answer

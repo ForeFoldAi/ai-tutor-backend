@@ -87,7 +87,9 @@ def _collapse_ocr_title_echo(title: str) -> str:
 
 def normalize_heading_line(line: str) -> str:
     """Strip markdown ``#``, collapse spaced caps (``E X E R C I S E S``), dedupe repeats."""
-    line = (line or "").strip()
+    # PDF text layers carry control bytes (e.g. "\x07What Can a Force Do…") that stop the
+    # heading regexes matching, so whole sections vanished from the chapter topic list.
+    line = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]+", " ", line or "").strip()
     line = re.sub(r"^#+\s*", "", line).strip()
     # Leading OCR junk before a numbered heading ("? 9.2.3 Title")
     line = re.sub(r"^[^\w]*(\d+(?:\.\d+)+\b)", r"\1", line).strip()
@@ -169,6 +171,11 @@ def query_topic_phrase(query: str) -> str:
     return q
 
 
+_TITLE_FILLER = frozenset(
+    "a an the to of in on at by for and or with from is are be as it its this that".split()
+)
+
+
 def title_match_score(query: str, title: str) -> float:
     """Higher = better match (0 if no match)."""
     qn = normalize_title(query_topic_phrase(query))
@@ -177,9 +184,13 @@ def title_match_score(query: str, title: str) -> float:
         return 0.0
     q_tokens = set(re.findall(r"[a-z0-9]+", qn))
     t_tokens = set(re.findall(r"[a-z0-9]+", tn))
+    # A "heading" that is only filler ("to", "and the") is extraction noise, never a topic.
+    if not (t_tokens - _TITLE_FILLER) or len(re.sub(r"[^a-z]", "", tn)) < 3:
+        return 0.0
     if qn == tn:
         return 100.0
-    if qn in tn or tn in qn:
+    # Whole words only: "to" must not match inside "stop", "atom" inside "atomic".
+    if re.search(rf"\b{re.escape(tn)}\b", qn) or re.search(rf"\b{re.escape(qn)}\b", tn):
         # e.g. query "weather" must not strongly match chapter "Understanding the Weather"
         if len(q_tokens) == 1 and len(t_tokens) >= 2:
             return 52.0

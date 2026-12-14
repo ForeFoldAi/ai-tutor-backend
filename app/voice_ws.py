@@ -432,11 +432,26 @@ async def _play_session_greeting(ws: WebSocket, session: _Session) -> None:
     """Welcome message with TTS when the student opens AI Voice from Start Learning."""
     from app.services.chat_service import build_session_greeting
 
+    from app.modules.student_learning.topic_progress import resume_snapshot
+
+    resume = None
+    if session.student_key and session.chapter_ids and len(session.chapter_ids) == 1:
+        resume = await asyncio.to_thread(
+            lambda: resume_snapshot(
+                student_user_id=session.student_key,
+                chapter_ids=session.chapter_ids,
+                subject_name=session.subject_name,
+                chapter=session.chapter,
+                board=session.board,
+                class_level=session.class_level,
+            )
+        )
     text = build_session_greeting(
         student_name=session.student_name,
         subject_name=session.subject_name,
         chapter=session.chapter,
         chapter_names=session.chapter_names,
+        resume=resume,
     )
     stop = asyncio.Event()
     timing = VoicePipelineTiming(turn_id="greeting")
@@ -819,13 +834,24 @@ async def voice_ws(
     stop = asyncio.Event()
     gen_task: asyncio.Task | None = None
 
+    from app.modules.auth.single_session import WS_CLOSE_SESSION_REPLACED, payload_session_replaced
+
+    token_payload: dict | None = None
     if token:
         try:
             from app.core.security import decode_token
             payload = decode_token(token)
             session.student_key = str(payload.get("sub") or "")
+            token_payload = payload
         except Exception as exc:
             logger.warning("Voice WS token rejected, falling back to guest: %s", exc)
+
+    # A student who has since signed in on another device must not keep a voice session open here.
+    # Accept first so the browser gets a clean close code instead of a failed handshake.
+    if token_payload is not None and await asyncio.to_thread(payload_session_replaced, token_payload):
+        await websocket.accept()
+        await websocket.close(code=WS_CLOSE_SESSION_REPLACED)
+        return
 
     is_anonymous = not session.student_key
     anon_slot_taken = False
@@ -895,6 +921,10 @@ async def voice_ws(
                     await _send(websocket, {"type": "listening"})
 
             elif mtype == "question":
+                # Signed in on another device since this call started: end it instead of answering.
+                if token_payload is not None and await asyncio.to_thread(payload_session_replaced, token_payload):
+                    await websocket.close(code=WS_CLOSE_SESSION_REPLACED)
+                    break
                 text = postprocess_voice_transcript(
                     (msg.get("text") or "").strip(),
                     subject_name=session.subject_name,
