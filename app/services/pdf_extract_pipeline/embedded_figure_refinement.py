@@ -199,14 +199,16 @@ def _merge_overlapping_rects(rects: list[fitz.Rect], *, threshold: float = 0.55)
 
 
 def _label_rect_for_figure(page: fitz.Page, fig_number: str) -> fitz.Rect | None:
-    needle = f"Fig. {fig_number}"
-    hits = page.search_for(needle)
-    if not hits:
-        hits = page.search_for(f"Fig.{fig_number}")
-    if not hits:
-        return None
     from app.services.pdf_extract_pipeline.figure_pairing import _is_inline_figure_reference
 
+    # Books print "Fig. 4.13" or "Figure 4.13"; the body may mention "(Fig. 4.13)" above it.
+    hits: list[fitz.Rect] = []
+    for needle in (f"Fig. {fig_number}", f"Fig.{fig_number}", f"Figure {fig_number}", f"Figure. {fig_number}"):
+        for r in page.search_for(needle):
+            if not any(r.intersects(h) for h in hits):
+                hits.append(r)
+    if not hits:
+        return None
     captions = [r for r in hits if not _is_inline_figure_reference(page, r)]
     return min(captions or hits, key=lambda r: (r.y0, r.x0))
 
@@ -576,6 +578,7 @@ def try_extract_embedded_jpeg_bytes(
     page: fitz.Page,
     fig_number: str,
     layout_rect: fitz.Rect | None,
+    label_rect: fitz.Rect | None = None,
 ) -> bytes | None:
     """
   Return the full embedded JPEG stream for a teaching photo (Fig 3.3).
@@ -583,7 +586,8 @@ def try_extract_embedded_jpeg_bytes(
   Page clipping at the placed rect often cuts the photo at a vertical column line;
   the PDF XObject bytes contain the complete image.
     """
-    label_rect = _label_rect_for_figure(page, fig_number)
+    # A panel ("Fig. 1.2. (2)") passes its own label: searching "Fig. 1.2" finds panel (1).
+    label_rect = label_rect or _label_rect_for_figure(page, fig_number)
     if label_rect is None:
         return None
     if layout_rect is not None and _layout_has_prose_bleed(page, layout_rect):
@@ -634,6 +638,7 @@ def refine_figure_box(
     fig_number: str | None,
     image_size: tuple[int, int],
     dpi: int,
+    label_rect_hint: fitz.Rect | None = None,
 ) -> tuple[int, int, int, int]:
     """
     Choose the best figure bounds without disturbing clean layout detections.
@@ -646,11 +651,15 @@ def refine_figure_box(
     embedded = _merge_overlapping_rects(list_embedded_figure_rects(page))
     page_rect = page.rect
     layout_rect = image_box_to_pdf_rect(layout_box, page_rect, image_size, dpi)
-    label_rect = None
-    if fig_number:
+    label_rect = label_rect_hint
+    if label_rect is None and fig_number:
         label_rect = _label_rect_for_figure(page, fig_number)
     if label_rect is None and label_box is not None:
         label_rect = image_box_to_pdf_rect(label_box, page_rect, image_size, dpi)
+    if label_rect is not None and label_rect.y1 < layout_rect.y0 - 4:
+        # A caption sits under its picture: a "label" above the box is a body mention
+        # ("... clean (Fig. 4.13)."), and trimming the box down to it turns the crop upside down.
+        label_rect = None
 
     pick = _pick_embedded_cluster(
         embedded, label_rect=label_rect, layout_rect=layout_rect
@@ -689,6 +698,8 @@ def refine_figure_box(
             crop = crop | embedded_rect
 
     crop = crop & page_rect
+    if crop.is_empty or crop.width < 4 or crop.height < 4:
+        return layout_box  # never hand back an inverted / empty crop
 
     pad = 6 / (dpi / 72.0)
     if split_gutter:

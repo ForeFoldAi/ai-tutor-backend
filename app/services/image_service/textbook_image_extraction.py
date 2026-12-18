@@ -1271,9 +1271,13 @@ def _decorative_figure_row(
     )
 
 
-def extract_pdf_images(db: Session, upload: TextbookUpload) -> int:
+def extract_pdf_images(db: Session, upload: TextbookUpload, *, only_missing: bool = False) -> int:
     """
     Layout-aware PDF extraction with optional native ML pipeline (tables/formulas).
+
+    ``only_missing`` repairs an already-extracted chapter: only numbered figures whose file
+    the chapter does not have yet are added; existing rows (and their captions/embeddings)
+    are left alone. Tables and formulas are not touched.
     """
     from app.services.image_service.figure_context_gates import is_minimal_figure_caption
     from app.services.image_service.pdf_extraction_types import (
@@ -1323,7 +1327,23 @@ def extract_pdf_images(db: Session, upload: TextbookUpload) -> int:
     book_siblings = _load_book_sibling_figures(db, upload)
     siblings_to_flag: set[int] = set()
 
+    existing_files: set[str] = set()
+    if only_missing:
+        existing_files = {
+            str(f)
+            for f in db.scalars(
+                select(TextbookImage.file_name).where(TextbookImage.textbook_upload_id == upload.id)
+            )
+            if f
+        }
+
     for pf in result.figures:
+        if only_missing and (
+            not pf.figure_number
+            or not pf.preferred_file_name
+            or any(f.endswith("/" + pf.preferred_file_name) or f == pf.preferred_file_name for f in existing_files)
+        ):
+            continue
         # Stage 9: document-level pHash deduplication
         ph = compute_phash(pf.image_bytes)
         if ph is not None:
@@ -1484,7 +1504,7 @@ def extract_pdf_images(db: Session, upload: TextbookUpload) -> int:
             len(siblings_to_flag),
         )
 
-    for asset in ml_assets:
+    for asset in [] if only_missing else ml_assets:
         if asset.content_kind not in ("table", "formula"):
             continue
         if created >= _MAX_IMAGES_PER_UPLOAD:
@@ -1782,6 +1802,27 @@ def reextract_textbook_images(db: Session, upload: TextbookUpload) -> int:
         return n
     except Exception as exc:
         logger.warning("reextract failed for %s: %s", upload.id, exc)
+        db.rollback()
+        return 0
+
+
+def add_missing_textbook_figures(db: Session, upload: TextbookUpload, *, describe: bool = True) -> int:
+    """Repair: add the numbered figures an already-extracted PDF chapter is missing (e.g. one of
+    two photos printed side by side), keeping every existing row. Returns rows added."""
+    local_path = _resolved_upload_path(upload)
+    if not local_path or os.path.splitext(local_path)[1].lower() != ".pdf":
+        return 0
+    try:
+        n = extract_pdf_images(db, upload, only_missing=True)
+        if n:
+            db.commit()
+            _index_multimodal_after_extract(db, upload)
+            ensure_figure_context_bge_indexed(db, upload)
+            if describe:
+                _describe_images_after_extract(upload)
+        return n
+    except Exception as exc:
+        logger.warning("add missing figures failed for %s: %s", upload.id, exc)
         db.rollback()
         return 0
 

@@ -464,6 +464,13 @@ def safe_finalize_math_answer(
     return clean, lesson
 
 
+_SOCIAL_TURN_RE = re.compile(
+    r"^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening|night)|thanks?(?:\s+you)?(?:\s+(?:so\s+much|a\s+lot))?|"
+    r"thank\s+you(?:\s+(?:so\s+much|a\s+lot))?|ok(?:ay)?|cool|nice|great(?:,?\s+thanks?)?|bye|good\s*bye|see\s+you|"
+    r"let'?s\s+stop(?:\s+here)?|i\s+(?:understand|got\s+it)(?:\s+now)?|got\s+it|okay,?\s+i\s+understand(?:\s+now)?)"
+    r"[\s.!?,]*$",
+    re.I,
+)
 _OWN_MATH_RE = re.compile(r"\d\s*(?:[-+×x*/÷=^]|of\b)\s*\d|\d\s*%|[a-z]\s*[=+\-]\s*\d", re.I)
 
 
@@ -503,6 +510,11 @@ def finalize_math_answer(
     if not _is_mathematics_subject(subject_name):
         return clean, lesson
     if not allow_fallback and lesson is None:
+        return clean, None
+
+    # "Thanks" / "bye" / "ok": the reply is a sign-off or praise. Its recap ("you did well with
+    # proportional reasoning") names a topic, but there is nothing to explore.
+    if _SOCIAL_TURN_RE.match((query or "").strip()) and not re.search(r"\d", clean or ""):
         return clean, None
 
     text = match_text(clean, query)
@@ -558,9 +570,40 @@ def finalize_math_answer(
     )
     if grounded is None:
         return clean, None
+    # Whatever picked it (keyword rule, LLM pass 2, a panel in the answer): an apple-counting
+    # lab in a Class 8 lesson is never the right visual.
+    from app.services.math_lesson.visual_catalog import is_too_early_for_class
+
+    if is_too_early_for_class(grounded, class_level):
+        return clean, None
     lesson = apply_math_lesson_display_policy(grounded, query)
     lesson = _seed_sliders_from_question(lesson, query)
+    lesson = _seed_speed_lab(lesson, f"{query} {clean}")
     return clean, inject_sympy_algebra_steps(lesson, query, class_level)
+
+
+_SPEED_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:km\s*/\s*h|kmph|km\s*per\s*hour|kilomet(?:er|re)s?\s+(?:per|an|in\s+an?)\s+hour)", re.I)
+_DIST_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:km|kilomet(?:er|re)s?)\b(?!\s*(?:/|per|an\s+hour|in\s+an?\s+hour))", re.I)
+
+
+def _seed_speed_lab(lesson: dict[str, Any] | None, text: str) -> dict[str, Any] | None:
+    """Open Speed-Distance-Time on the problem's own numbers ("120 km at 40 km/h")."""
+    viz = (lesson or {}).get("visualization") or {}
+    by_id = {s.get("id"): s for s in viz.get("sliders") or [] if isinstance(s, dict)}
+    if "distance" not in by_id or "speed" not in by_id:
+        return lesson
+    for sid, rx in (("speed", _SPEED_RE), ("distance", _DIST_RE)):
+        m = rx.search(text or "")
+        if not m:
+            continue
+        value = float(m.group(1))
+        if value <= 0:
+            continue
+        sl = by_id[sid]
+        sl["default"] = value
+        if float(sl.get("max") or 0) < value:
+            sl["max"] = max(value * 2, value + 10)
+    return lesson
 
 
 # Panels whose sliders map, in order, to the numbers a student's problem states.

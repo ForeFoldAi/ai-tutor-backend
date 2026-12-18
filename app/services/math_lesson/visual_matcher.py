@@ -69,6 +69,10 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     (re.compile(r"\b(tangent|point\s*of\s*contact)\b", re.I), "circle-tangent", 90),
     (re.compile(r"\b(chord|angles?\s+subtended)\b", re.I), "circle", 85),
     (re.compile(r"\b(die|dice)\b", re.I), "probability-dice", 90),
+    (re.compile(r"\b\d+\.\d+\b", re.I), "decimal-blocks", 60),
+    (re.compile(r"\b\d+\s+(?:squared|cubed)\b|\b\d+\s*[²³]", re.I), "concept-explorer", 70),
+    (re.compile(r"\(\s*[a-z]\s*[+\-−]\s*(?:[a-z]|\d+)\s*\)\s*(?:²|\^\s*2)|\bexpand\b", re.I), "algebra-tiles", 110),
+    (re.compile(r"\b(third\s+angle|add\s+up\s+to\s+180)\b", re.I), "triangle-angle-sum", 90),
     (re.compile(r"\b(coin|toss|flip)\b", re.I), "probability-coin", 85),
     (re.compile(r"\b(even|odd)\s+number\b.*\b(die|dice)\b|\b(die|dice)\b.*\b(even|odd)\b", re.I), "probability-dice", 95),
     (re.compile(r"\b(solve|find\s+(?:the\s+)?(?:value|number)|linear\s+equation|equation)\b", re.I), "algebra-stepper", 80),
@@ -83,6 +87,9 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     (re.compile(r"\b(quadratic|parabola|discriminant)\b", re.I), "linear-graph", 90),
     (re.compile(r"\b(simplif(?:y|ying)|transpose)\b", re.I), "algebra-stepper", 85),
     (re.compile(r"\by\s*=\s*mx|slope|intercept\b", re.I), "linear-graph", 80),
+    (re.compile(r"\bgraph\s+of\s+y\s*=|\by\s*=\s*-?\d*\.?\d*\s*x\b", re.I), "linear-graph", 95),
+    # x² - 5x + 6 = 0 is a quadratic, not a one-step linear equation.
+    (re.compile(r"x\s*(?:²|\^\s*2|\s+squared)[^=\n]{0,30}=\s*0", re.I), "linear-graph", 130),
     (
         re.compile(
             r"\b(to\s+the\s+power|exponent|exponents?|powers?\s+of|"
@@ -126,6 +133,11 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     ),
     (re.compile(r"\bprove\b.*\b180\b|\bangle\s*sums?\b", re.I), "triangle-angle-sum", 85),
     (re.compile(r"\b(mean|median|mode|statistics)\b", re.I), "statistics-lab", 80),
+    (
+        re.compile(r"\b(speed|km\s*/\s*h|kmph|per\s+hour|per\s+second|time\s+taken|distance)\b", re.I),
+        "concept-explorer",
+        90,
+    ),
     (re.compile(r"\b(cylinder)\b", re.I), "mensuration-cylinder", 85),
     (re.compile(r"\bmatchsticks?\b", re.I), "matchstick-squares", 100),
     (re.compile(r"(?<!perfect\s)\bsquares?\b(?!\s*root)", re.I), "shape-lab", 95),
@@ -162,7 +174,7 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     (re.compile(r"\b(irrational|surd|rationali[sz]|sqrt|√|number\s*line)\b", re.I), "number-line", 75),
     (
         re.compile(
-            r"(?:√|sqrt|square\s*root).{0,40}number\s*line|"
+            r"(?:√|sqrt|square\s*root|\broot\s+\d+).{0,40}number\s*line|"
             r"number\s*line.{0,40}(?:√|sqrt|square\s*root|construct)|"
             r"geometrical?\s+construction.{0,40}(?:√|sqrt|square\s*root)|"
             r"(?:mark|represent|locate).{0,20}(?:√|sqrt|square\s*root)",

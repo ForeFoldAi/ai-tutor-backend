@@ -759,7 +759,15 @@ def _is_known_english_word(term: str) -> bool:
     words = _english_word_set()
     if not words:
         return False
-    return t in words
+    if t in words:
+        return True
+    # macOS /usr/share/dict/words has no plurals: "words" read as ASR garble and
+    # became "did you mean Workers?". Accept regular plurals of listed words.
+    if t.endswith("ies") and t[:-3] + "y" in words:
+        return True
+    if t.endswith("es") and t[:-2] in words:
+        return True
+    return t.endswith("s") and not t.endswith("ss") and t[:-1] in words
 
 
 def _morphological_variant(a: str, b: str) -> bool:
@@ -781,7 +789,12 @@ def _morphological_variant(a: str, b: str) -> bool:
 
 
 def misheard_term_guess(
-    query: str, *, docs: list, chapter_names: list[str] | None, spoken: bool = False
+    query: str,
+    *,
+    docs: list,
+    chapter_names: list[str] | None,
+    spoken: bool = False,
+    student_text: str | None = None,
 ) -> str | None:
     """Best-effort ASR mishearing check: does an unrecognized word in the query
     sound close to a real term from this chapter ('muggles' -> 'mughals')?
@@ -802,6 +815,11 @@ def misheard_term_guess(
         for t in substantive_query_terms(query)
         if len(t) >= _MISHEARD_TERM_MIN_LEN and t not in _MISHEARD_SKIP_TERMS
     ]
+    # Only the student's own words can be misheard — never text the pipeline added
+    # ("1+2+3=? (explain in simpler words)" asked "did you mean Workers?").
+    if student_text is not None:
+        own = substantive_query_terms(student_text)
+        q_terms = [t for t in q_terms if t in own]
     if not q_terms:
         return None
     vocab = _chapter_vocabulary(docs, chapter_names) - set(q_terms) - _MISHEARD_SKIP_TERMS
@@ -1829,7 +1847,9 @@ async def resolve_chapter_awareness_turn(
         # Rule 2: before treating this as off-topic, check for an ASR-style
         # mishearing of a real chapter term ("muggles" -> "Mughals") — ask for
         # confirmation instead of guessing or bluntly redirecting.
-        guess = misheard_term_guess(scope_q, docs=docs, chapter_names=chapter_names, spoken=spoken)
+        guess = misheard_term_guess(
+            scope_q, docs=docs, chapter_names=chapter_names, spoken=spoken, student_text=query
+        )
         if guess:
             return build_misheard_confirmation_message(guess), effective_query, assessment, ""
         # Math practice using this chapter's concepts → solve even if not a textbook copy

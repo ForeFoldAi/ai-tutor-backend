@@ -192,13 +192,24 @@ def format_memory_for_prompt(memory: ConversationMemory | dict | None) -> str:
     mem = memory_from_dict(memory)
     if mem.turn_count <= 0 and not mem.conversation_summary.strip():
         return ""
-    lines = ["SESSION MEMORY (older parts of this lesson):"]
+    lines = [
+        "SESSION MEMORY (older parts of this lesson). You do remember this whole session: "
+        "answer questions about earlier turns from here and the history, and never say you "
+        "cannot remember or have no record of this conversation."
+    ]
     if mem.conversation_summary.strip():
         lines.append(mem.conversation_summary.strip())
     if mem.topics_discussed:
         lines.append("Topics discussed: " + "; ".join(mem.topics_discussed[-12:]))
     if mem.current_concept:
         lines.append(f"Current concept: {mem.current_concept}")
+    if mem.student_questions:
+        qs = [q for q in mem.student_questions if q.strip()]
+        if qs:
+            lines.append(f"Student's first message this session: {qs[0][:160]}")
+            if len(qs) > 1:
+                shown = qs if len(qs) <= 12 else qs[:3] + ["..."] + qs[-8:]
+                lines.append("Student's messages so far, oldest first: " + " | ".join(q[:100] for q in shown))
     if mem.last_student_question:
         lines.append(f"Last student question: {mem.last_student_question[:160]}")
     if mem.affect_trajectory:

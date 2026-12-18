@@ -86,3 +86,17 @@ def test_answer_guard_blocks_false_praise():
     assert check_in_verdict("why do we add?", h) is None
     out = scrub_false_praise("That's correct! 4 plus 5 is 9, and 9 plus 6 gives 14. Want another?", v, "14")
     assert "correct" not in out.lower() and "14" not in out
+
+
+def test_answer_guard_ignores_new_arithmetic_questions():
+    """Live bug: after a practice Q, '1+2+3+4+5=?' was graded as wrong (last digit 5) and the
+    tutor opened with 'Not quite' instead of solving the student's sum."""
+    h = [{"role": "assistant", "content": "**Practice Question**\nWhat is the sum of 4 + 5 + 6?\n\nTry it!"}]
+    assert check_in_verdict("1+2+3+4+5=?", h) is None
+    assert check_in_verdict("1 + 2 + 3 + 4 + 5 = ?", h) is None
+    assert check_in_verdict("what is 1+2+3+4+5?", h) is None
+    # A bare wrong number is still graded.
+    assert check_in_verdict("14", h) and check_in_verdict("14", h).verdict == "INCORRECT"
+    from app.services.answer_match import exact_verdict
+
+    assert exact_verdict("15", "1+2+3+4+5=?") is None

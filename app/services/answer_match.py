@@ -122,6 +122,9 @@ def exact_verdict(expected: str, student: str) -> str | None:
     """CORRECT / INCORRECT when both sides read exactly, else None."""
     if sympy is None or not (expected or "").strip() or not (student or "").strip():
         return None
+    # "1+2+3+4+5=?" is a new question — never grade it as "5" against the last expected answer.
+    if re.search(r"=\s*\?\s*$", (student or "").strip()):
+        return None
     plain = words_to_number(expected.replace("*", ""))
     if re.search(r"\b(?:or|and)\b|[,;±]", plain) or re.search(r"[a-z]{3,}", plain):
         return None  # several answers ("x = -2 or x = 2") or a worded answer
