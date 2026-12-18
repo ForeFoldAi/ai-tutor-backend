@@ -139,6 +139,7 @@ def _figure_image_bytes(
     *,
     fig_number: str | None = None,
     vector: Any | None = None,
+    label_rect: fitz.Rect | None = None,
 ) -> bytes:
     if vector is not None:
         from app.services.pdf_extract_pipeline.vector_figure import render_region
@@ -153,7 +154,7 @@ def _figure_image_bytes(
     box = sane
     if fig_number:
         layout_rect = image_box_to_pdf_rect(box, page.rect, image_size, dpi)
-        raw = try_extract_embedded_jpeg_bytes(page, fig_number, layout_rect)
+        raw = try_extract_embedded_jpeg_bytes(page, fig_number, layout_rect, label_rect=label_rect)
         if raw:
             return raw
     try:
@@ -264,6 +265,13 @@ def _is_inline_figure_reference(page: fitz.Page, rect: fitz.Rect) -> bool:
         )
         before = re.sub(r"\s+", " ", before or "").strip()
     if before:
+        # Captions of two pictures printed side by side can share one text line; a wide
+        # blank gap before the label means it starts its own caption column.
+        words_before = page.get_text(
+            "words", clip=fitz.Rect(line_rect.x0, line_rect.y0, rect.x0 - 0.5, line_rect.y1)
+        )
+        if words_before and rect.x0 - max(w[2] for w in words_before) > 18:
+            return False
         if _REFERENCE_LEAD_RE.search(before):
             return True
         # "Fig. 2.4. The Qutub Minar. Fig. 2.5. …" — a second caption on the same line.
@@ -272,11 +280,43 @@ def _is_inline_figure_reference(page: fitz.Page, rect: fitz.Rect) -> bool:
         return len(re.findall(r"[A-Za-z]{2,}", before)) >= 4
     if i == 0:
         return False
+    if fitz.Rect(lines[i - 1]["bbox"]).y1 > line_rect.y0 + 2:
+        return False  # the "previous" line is beside this one (a neighbouring caption), not above it
     prev = _line_text(lines[i - 1])
     # "(a)" sub-panel markers or short headers above a caption are not running prose.
     if len(re.findall(r"[A-Za-z]{2,}", prev)) < 3:
         return False
     return not re.search(r"[.!?:]\s*$", prev)
+
+
+# "Fig. 1.2. (2) Robinson Projection" — the panel marker printed right after the label.
+_PANEL_AFTER_LABEL_RE = re.compile(r"^\s*[.:]?\s*\(\s*([0-9]{1,2}|[a-hA-H]|iv|v?i{1,3}|v)\s*\)")
+_FIRST_PANELS = frozenset({"1", "a", "i"})
+
+
+def _panel_after_label(page: fitz.Page, rect: fitz.Rect) -> str | None:
+    """Panel id ("1", "2", "a", …) printed just after a figure label, else None."""
+    try:
+        tail = page.get_textbox(fitz.Rect(rect.x1, rect.y0 - 1, rect.x1 + 45, rect.y1 + 1))
+    except Exception:
+        return None
+    m = _PANEL_AFTER_LABEL_RE.match(tail or "")
+    return m.group(1).lower() if m else None
+
+
+def label_key(label: dict[str, Any]) -> str:
+    """Label identity: panels of one figure ("1.2" (1) and (2)) are separate pictures."""
+    panel = label.get("panel")
+    return f"{label['fig_number']}#{panel}" if panel else label["fig_number"]
+
+
+def _panel_label_rect(label: dict[str, Any]) -> fitz.Rect | None:
+    """Only panels pin their own label; plain figures keep the page-wide label search."""
+    return label.get("label_rect") if label.get("panel") else None
+
+
+def is_later_panel(panel: str | None) -> bool:
+    return bool(panel) and panel not in _FIRST_PANELS
 
 
 def _find_figure_labels(
@@ -297,15 +337,17 @@ def _find_figure_labels(
             )
             candidate = {
                 "fig_number": fig_number,
+                "panel": _panel_after_label(page, rect),
                 "label_text": label_text,
                 "label_rect": fitz.Rect(rect),
                 "label_box": label_box,
                 "score": score,
                 "context": context,
             }
-            current = labels_by_number.get(fig_number)
+            key = label_key(candidate)
+            current = labels_by_number.get(key)
             if current is None or score > current["score"]:
-                labels_by_number[fig_number] = candidate
+                labels_by_number[key] = candidate
     return list(labels_by_number.values())
 
 
@@ -411,6 +453,7 @@ def _resolve_figure_box(
         fig_number=fig_number,
         image_size=image_size,
         dpi=dpi,
+        label_rect_hint=_panel_label_rect(label),
     )
     if not _is_shallow_figure_crop(refined, image_size):
         return refined
@@ -434,6 +477,7 @@ def _resolve_figure_box(
         fig_number=fig_number,
         image_size=image_size,
         dpi=dpi,
+        label_rect_hint=_panel_label_rect(label),
     )
     if _box_area(embedded_first) > _box_area(refined) * 1.25:
         return embedded_first
@@ -548,12 +592,12 @@ def _assign_labels_to_figures(
     used_figures: set[int] = set()
     assignments: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for _, label, figure in pairings:
-        if label["fig_number"] in used_numbers:
+        if label_key(label) in used_numbers:
             continue
         fid = id(figure)
         if fid in used_figures:
             continue
-        used_numbers.add(label["fig_number"])
+        used_numbers.add(label_key(label))
         used_figures.add(fid)
         assignments.append((label, figure))
     return assignments
@@ -744,6 +788,84 @@ def _layout_box_spans_multiple_photos(
     return len(_embedded_teaching_rects_in_image_box(page, figure_box, image_size, dpi=dpi)) >= 2
 
 
+def _caption_line_rect(page: fitz.Page, rect: fitz.Rect) -> fitz.Rect:
+    """The whole printed line a "Fig. N" label starts (captions are centred under their picture)."""
+    cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
+    try:
+        blocks = page.get_text("dict").get("blocks", [])
+    except Exception:
+        return rect
+    for block in blocks:
+        for line in block.get("lines", []):
+            box = fitz.Rect(line.get("bbox"))
+            if box.x0 - 1 <= cx <= box.x1 + 1 and box.y0 - 1 <= cy <= box.y1 + 1:
+                return box | rect
+    return rect
+
+
+def _caption_column(page: fitz.Page, label: dict[str, Any]) -> tuple[float, float] | None:
+    """When another figure's caption sits beside this one on the same row (two photos side by
+    side, e.g. Fig. 1.3 plankton | Fig. 1.4 whale), the x-range this caption owns: halfway to
+    each neighbouring caption. None when the caption has its row to itself."""
+    me_label = label.get("label_rect")
+    if me_label is None:
+        return None
+    me = _caption_line_rect(page, me_label)
+    lo, hi = 0.0, float(page.rect.width)
+    found = False
+    for other in label.get("page_labels") or []:
+        r = other.get("label_rect")
+        if other is label or r is None or label_key(other) == label_key(label):
+            continue
+        if min(r.y1, me_label.y1) - max(r.y0, me_label.y0) < 0.5 * min(r.height, me_label.height):
+            continue  # not on the same printed row
+        o = _caption_line_rect(page, r)
+        if o.x0 >= me.x1 - 2:
+            hi = min(hi, (me.x1 + o.x0) / 2)
+            found = True
+        elif o.x1 <= me.x0 + 2:
+            lo = max(lo, (o.x1 + me.x0) / 2)
+            found = True
+    return (lo, hi) if found and hi - lo > 40 else None
+
+
+def _narrow_to_caption_column(
+    page: fitz.Page,
+    label: dict[str, Any],
+    box: tuple[int, int, int, int],
+    image_size: tuple[int, int],
+    *,
+    dpi: int,
+) -> tuple[int, int, int, int]:
+    """A crop spanning a neighbour's picture is cut back to the pictures above its own caption.
+
+    The layout model often returns one region for two photos printed side by side, and the
+    embedded-photo refinement unions "panels" on one row; both give every caption on that row
+    the same merged crop, so one figure is lost as a duplicate.
+    """
+    col = _caption_column(page, label)
+    if col is None:
+        return box
+    lo, hi = col
+    rect = image_box_to_pdf_rect(box, page.rect, image_size, dpi)
+    if rect.x0 >= lo - 2 and rect.x1 <= hi + 2:
+        return box
+    photos = [
+        r
+        for r in _embedded_teaching_rects_in_image_box(page, box, image_size, dpi=dpi)
+        if lo <= (r.x0 + r.x1) / 2 < hi
+    ]
+    if photos:
+        x0, x1 = min(r.x0 for r in photos), max(r.x1 for r in photos)
+        y0 = min(rect.y0, min(r.y0 for r in photos))
+    else:
+        x0, x1, y0 = max(rect.x0, lo), min(rect.x1, hi), rect.y0
+    narrowed = fitz.Rect(x0, y0, x1, rect.y1) & page.rect
+    if narrowed.is_empty or narrowed.width < 30:
+        return box
+    return pdf_rect_to_image_box(narrowed, dpi)
+
+
 def _extract_embedded_pdf_figures(
     page: fitz.Page,
     image: Image.Image,
@@ -864,7 +986,9 @@ def extract_assets_from_page(
     for _lbl in figure_labels:
         _lbl["page_labels"] = figure_labels
     assignments = _assign_labels_to_figures(figure_labels, figures)
-    assigned_numbers = {lbl["fig_number"] for lbl, _ in assignments}
+    assigned_numbers = {label_key(lbl) for lbl, _ in assignments}
+    # Base numbers ("1.2"): an unnumbered crop whose caption reads "Fig. 1.2" is a duplicate.
+    assigned_bases = {lbl["fig_number"] for lbl, _ in assignments}
     assigned_ids = {id(fig) for _, fig in assignments}
 
     for label, figure in assignments:
@@ -879,6 +1003,8 @@ def extract_assets_from_page(
             image_size=image_size,
             dpi=dpi,
         )
+        if label.get("vector_figure") is None:
+            box = _narrow_to_caption_column(page, label, box, image_size, dpi=dpi)
         if label.get("vector_figure") is None and _is_shallow_figure_crop(box, image_size):
             from app.services.pdf_extract_pipeline.embedded_figure_refinement import (
                 try_extract_embedded_jpeg_bytes,
@@ -886,7 +1012,7 @@ def extract_assets_from_page(
             from app.services.pdf_extract_pipeline.raster import image_box_to_pdf_rect
 
             layout_rect = image_box_to_pdf_rect(box, page.rect, image_size, dpi)
-            if not try_extract_embedded_jpeg_bytes(page, fig_number, layout_rect):
+            if not try_extract_embedded_jpeg_bytes(page, fig_number, layout_rect, label_rect=_panel_label_rect(label)):
                 continue
         nearby_before, nearby_after = _nearby_text_for_figure(page, box, image_size, dpi)
         caption = _caption_for_numbered_figure(
@@ -898,9 +1024,10 @@ def extract_assets_from_page(
                 page_no=page_no,
                 image_bytes=_figure_image_bytes(
                     page, image, box, image_size, dpi, fig_number=fig_number,
-                    vector=label.get("vector_figure"),
+                    vector=label.get("vector_figure"), label_rect=_panel_label_rect(label),
                 ),
                 number=fig_number,
+                panel=label.get("panel"),
                 caption=caption,
                 nearby_before=nearby_before,
                 nearby_after=nearby_after,
@@ -915,7 +1042,9 @@ def extract_assets_from_page(
 
     for label in figure_labels:
         fig_number = label["fig_number"]
-        if fig_number in assigned_numbers or fig_number in global_assigned_numbers:
+        if label_key(label) in assigned_numbers:
+            continue
+        if not label.get("panel") and fig_number in global_assigned_numbers:
             continue
         seed = _fallback_figure_box(label["label_box"], image_size)
         if _box_area(seed) < 4000:
@@ -927,6 +1056,8 @@ def extract_assets_from_page(
             image_size=image_size,
             dpi=dpi,
         )
+        if label.get("vector_figure") is None:
+            box = _narrow_to_caption_column(page, label, box, image_size, dpi=dpi)
         if label.get("vector_figure") is None and _is_shallow_figure_crop(box, image_size):
             from app.services.pdf_extract_pipeline.embedded_figure_refinement import (
                 try_extract_embedded_jpeg_bytes,
@@ -934,7 +1065,7 @@ def extract_assets_from_page(
             from app.services.pdf_extract_pipeline.raster import image_box_to_pdf_rect
 
             layout_rect = image_box_to_pdf_rect(box, page.rect, image_size, dpi)
-            if not try_extract_embedded_jpeg_bytes(page, fig_number, layout_rect):
+            if not try_extract_embedded_jpeg_bytes(page, fig_number, layout_rect, label_rect=_panel_label_rect(label)):
                 continue
         caption = _caption_for_numbered_figure(
             page, label, box, figure_captions, image_size, dpi
@@ -950,9 +1081,10 @@ def extract_assets_from_page(
                 page_no=page_no,
                 image_bytes=_figure_image_bytes(
                     page, image, box, image_size, dpi, fig_number=fig_number,
-                    vector=label.get("vector_figure"),
+                    vector=label.get("vector_figure"), label_rect=_panel_label_rect(label),
                 ),
                 number=fig_number,
+                panel=label.get("panel"),
                 caption=caption,
                 bbox=box,
                 source="layout_fallback",
@@ -983,7 +1115,7 @@ def extract_assets_from_page(
             caption,
             page_assigned_boxes,
             image_size,
-            assigned_numbers=assigned_numbers,
+            assigned_numbers=assigned_bases,
             has_numbered_on_page=True,
         ):
             continue
@@ -1060,7 +1192,7 @@ def extract_assets_from_page(
             dpi=dpi,
             page_no=page_no,
             page_assigned_boxes=page_assigned_boxes,
-            assigned_numbers=assigned_numbers,
+            assigned_numbers=assigned_bases,
         )
     )
 

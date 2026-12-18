@@ -447,6 +447,9 @@ class ChapterChatRequest(BaseModel):
     chapter: str | None = None
     chapter_names: list[str] | None = None
     conversation_history: list[ConversationTurn] | None = None
+    # Older-turn notes from the Nest voice server (ConversationMemory dict): the
+    # summary and every student question, so turns past the recent window still count.
+    conversation_memory: dict | None = None
     images_only: bool = False
     agent_mode: str | None = None  # ask | practice | explain
     voice_mode: bool = False
@@ -470,6 +473,8 @@ class ChapterChatRequest(BaseModel):
     quiz_state: dict | None = None
     # Which part of a long whole-chapter walkthrough to teach (Continue button; 1-based).
     overview_part: int | None = None
+    # Active topic-lesson plan (from lesson_chat_context) so a side question stays on this topic.
+    lesson_context: str | None = None
 
 
 def _fallback_answer_from_docs(query: str, store=None):
@@ -629,6 +634,7 @@ async def chapter_chat(
             agent_mode=req.agent_mode,
             image_ids=req.image_ids,
             student_user_id=int(_current_user.id),
+            lesson_context=req.lesson_context,
         )
     except Exception as exc:
         from app.modules.image_understanding.errors import ImageUnderstandingError
@@ -680,6 +686,179 @@ async def answer_feedback(
             note=req.note,
         )
     return {"ok": True}
+
+
+class TopicLessonRequest(BaseModel):
+    board: str
+    class_level: str
+    subject_name: str
+    chapter_ids: list[str]
+    chapter: str | None = None
+    chapter_names: list[str] | None = None
+    # What the student said ("let's start topic 4", "next topic", a topic title), or an index.
+    topic_ref: str = ""
+    topic_index: int | None = None
+    # 0-based topic being taught now, so "next topic" can be resolved.
+    current_index: int | None = None
+    # Only say which topic it is (fast, no LLM): the plan is fetched in a second call.
+    resolve_only: bool = False
+    # Lesson mode: an ordinary question opens the topic whose text covers it.
+    match_content: bool = False
+
+
+@app.post("/auth/topic-lesson")
+async def topic_lesson(
+    req: TopicLessonRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Step-by-step lesson plan for one textbook topic (cached per topic text).
+
+    Returns {"found": false} when the topic or its pages cannot be resolved; the caller
+    then answers as a normal chat turn.
+    """
+    from app.modules.student_learning.chapter_access import assert_chapter_access_new_session
+    from app.services.topic_lesson import build_topic_lesson
+
+    assert_chapter_access_new_session(_current_user, req.chapter_ids)
+    chapter_name = req.chapter or (req.chapter_names[0] if req.chapter_names else "")
+    try:
+        lesson = await asyncio.to_thread(
+            build_topic_lesson,
+            board=req.board,
+            class_level=req.class_level,
+            subject_name=req.subject_name,
+            chapter_ids=req.chapter_ids,
+            chapter_name=chapter_name,
+            topic_ref=req.topic_ref,
+            topic_index=req.topic_index,
+            current_index=req.current_index,
+            resolve_only=req.resolve_only,
+            match_content=req.match_content,
+        )
+    except Exception as exc:
+        logger.warning("[LESSON] topic lesson failed for %s %r: %s", req.chapter_ids, req.topic_ref, exc)
+        lesson = None
+    return {"found": True, **lesson} if lesson else {"found": False}
+
+
+class TopicLessonCompleteRequest(BaseModel):
+    board: str
+    class_level: str
+    subject_name: str
+    chapter_ids: list[str]
+    chapter: str | None = None
+    chapter_names: list[str] | None = None
+    topic_index: int
+
+
+class TopicLessonGradeRequest(BaseModel):
+    question: str
+    answer: str
+    # A check question: one expected answer. A test question / explain-back: several points.
+    expected: str = ""
+    points: list[str] | None = None
+
+
+@app.post("/auth/topic-lesson/grade")
+async def topic_lesson_grade(
+    req: TopicLessonGradeRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Grade a lesson answer: {"grade": ...} for a check, {"covered": [indexes]} for points."""
+    from app.services.topic_lesson import grade_check, grade_points
+
+    answer = (req.answer or "")[:2000]
+    if req.points:
+        points = [p[:300] for p in req.points[:8]]
+        return {"covered": await grade_points(req.question[:500], points, answer)}
+    return {"grade": await grade_check(req.question[:500], req.expected[:500], answer)}
+
+
+class TopicLessonInteractiveRequest(BaseModel):
+    kind: str  # science_experiment | math_lesson
+    query: str
+    experiment_type: str | None = None
+    topic_key: str | None = None
+    board: str = ""
+    class_level: str = ""
+    subject_name: str = ""
+    chapter_ids: list[str] | None = None
+    chapter: str | None = None
+
+
+@app.post("/auth/topic-lesson/interactive")
+async def topic_lesson_interactive(
+    req: TopicLessonInteractiveRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Resolve a lesson-step lab or math visual for text + voice teaching steps."""
+    from app.services.topic_lesson_interactive import resolve_lesson_interactive
+
+    return await asyncio.to_thread(
+        resolve_lesson_interactive,
+        kind=req.kind,
+        query=(req.query or "")[:500],
+        class_level=req.class_level,
+        subject_name=req.subject_name,
+        experiment_type=req.experiment_type,
+        topic_key=req.topic_key,
+    )
+
+
+class LessonSceneRequest(BaseModel):
+    template: str
+    params: dict = {}
+    class_level: str = ""
+
+
+@app.post("/auth/lesson-scene")
+async def lesson_scene_rebuild(
+    req: LessonSceneRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Rebuild a lesson picture after the student moves a slider: same checks, fresh captions.
+
+    No step text here (the student chose the numbers), so labels and numbers are not re-grounded;
+    every range, rule and maths claim is still checked. Returns ``{"scene": null}`` when they fail.
+    """
+    from app.services.lesson_scene import build_scene
+
+    params = req.params if len(str(req.params)) < 4000 else {}
+    return {"scene": build_scene({"template": req.template[:40], "params": params}, req.class_level)}
+
+
+@app.post("/auth/topic-lesson/complete")
+async def topic_lesson_complete(
+    req: TopicLessonCompleteRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Mark a topic covered after the student finished its whole lesson."""
+    from app.core.database import SessionLocal
+    from app.modules.student_learning.chapter_access import assert_chapter_access_new_session
+    from app.services.topic_lesson import mark_topic_complete
+
+    assert_chapter_access_new_session(_current_user, req.chapter_ids)
+    if not req.chapter_ids or not str(req.chapter_ids[0]).isdigit():
+        return {"ok": False}
+
+    def _run() -> bool:
+        with SessionLocal() as db:
+            return mark_topic_complete(
+                db,
+                _current_user,
+                board=req.board,
+                class_level=req.class_level,
+                subject_name=req.subject_name,
+                chapter_id=int(req.chapter_ids[0]),
+                chapter_name=req.chapter or (req.chapter_names[0] if req.chapter_names else ""),
+                topic_index=req.topic_index,
+            )
+
+    try:
+        return {"ok": await asyncio.to_thread(_run)}
+    except Exception as exc:
+        logger.warning("[LESSON] mark complete failed for %s: %s", req.chapter_ids, exc)
+        return {"ok": False}
 
 
 @app.post("/auth/chat/stream")
@@ -812,6 +991,7 @@ async def chapter_chat_stream(
                 emit_science_experiment=emit_experiment,
                 emit_status=emit_status,
                 conversation_history=history,
+                conversation_memory=req.conversation_memory,
                 student_name=_current_user.full_name,
                 student_key=str(_current_user.id),
                 agent_mode=req.agent_mode,
@@ -831,6 +1011,7 @@ async def chapter_chat_stream(
                 prefers_short=req.prefers_short,
                 quiz_state=req.quiz_state,
                 overview_part=req.overview_part,
+                lesson_context=req.lesson_context,
             )):
                 while pending:
                     yield pending.pop(0)

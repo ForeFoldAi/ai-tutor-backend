@@ -641,6 +641,7 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
     (
         re.compile(
             r"\b(quadratic\s+equation|parabola|discriminant|ax\s*\^?\s*2|ax²|"
+            r"x\s*(?:²|\^\s*2|\s+squared)[^=\n]{0,30}=\s*0|"
             r"roots?\s+of\s+(?:the\s+)?quadratic)\b",
             re.I,
         ),
@@ -683,9 +684,12 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
     ),
     (
         re.compile(
+            # Not a quadratic (x² … = 0): that is the Quadratic Equations panel.
+            r"(?is)^(?!.*x\s*(?:²|\^\s*2|\s+squared)[^=\n]{0,30}=\s*0).*(?:"
             r"\b(solve|find)\b.*\b\d*\s*[a-z]\s*[\+\-]\s*\d+|\b\d*\s*[a-z]\s*[\+\-]\s*\d+\s*=|"
+            r"\bsolve\b[^.?!]{0,20}\b\d*\s*[a-z]\s*=\s*\d+|\b\d+\s*[a-z]\s*=\s*\d+|"
             r"linear\s+equation|equation\s+in\s+one\s+variable|"
-            r"number\s+when\s+added|gives\s+\d+|cost\s+of\s+one",
+            r"number\s+when\s+added|gives\s+\d+|cost\s+of\s+one)",
             re.I,
         ),
         _algebra_stepper_spec,
@@ -760,7 +764,7 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
     ),
     (
         re.compile(
-            r"(?:√\s*\d|sqrt\s*\(\s*\d+|square\s*root\s+of\s+\d+).{0,60}number\s*line|"
+            r"(?:√\s*\d|sqrt\s*\(\s*\d+|(?:square\s*)?root\s+(?:of\s+)?\d+).{0,60}number\s*line|"
             r"number\s*line.{0,60}(?:√|sqrt|square\s*root|geometrical?\s+construction)|"
             r"geometrical?\s+construction.{0,40}(?:√|sqrt|square\s*root)|"
             r"(?:mark|represent|locate)\s+(?:√|sqrt|square\s*root)",
@@ -783,7 +787,7 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "If a² + b² = n, the hypotenuse is √n; transfer it to the line with an arc.",
     ),
     (
-        re.compile(r"\b(irrational|surd|rationali[sz]|represent.*sqrt|√\s*\d|number\s*line)\b", re.I),
+        re.compile(r"\b(irrational|surd|rationali[sz]|represent.*sqrt|√\s*\d|root\s+\d+\s+(?:is\s+)?(?:ir)?rational|real\s+numbers?|number\s*line)\b|√\s*\d", re.I),
         lambda: _viz(
             "number-line",
             "Number Line Explorer",
@@ -799,7 +803,11 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "Every real number has a unique point on the number line.",
     ),
     (
-        re.compile(r"\(a\s*\+\s*b\)\s*[\²^2]|a\s*[\²^2]\s*\+\s*b\s*[\²^2]|algebra\s*tile|missing\s*term|2ab", re.I),
+        re.compile(
+            r"\(a\s*\+\s*b\)\s*[\²^2]|a\s*[\²^2]\s*\+\s*b\s*[\²^2]|algebra\s*tile|missing\s*term|2ab|"
+            r"\(\s*[a-z]\s*[+\-−]\s*(?:[a-z]|\d+)\s*\)\s*(?:²|\^\s*2|\s+squared)|algebraic\s+identit(?:y|ies)",
+            re.I,
+        ),
         _algebra_tiles_spec,
         "Why (a+b)² ≠ a²+b²",
         "Discover the 2ab term using algebra tiles.",
@@ -818,12 +826,13 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
     ),
     (
         re.compile(
+            r"(?is)^(?!.*(?:graph|y\s*=|x\s*-?\s*axis|y\s*-?\s*axis|\bplot)).*(?:"
             r"line\s*segments?|\brays?\b|"
             r"(?:rays?|segments?|lines?)\s*,?\s*(?:or|and)\s+(?:rays?|segments?|lines?)|"
             r"draw.*(?:line|ray|segment)|"
             r"identif(?:y|ies|ying).*(?:ray|segment|line)|"
             r"classif(?:y|ies|ying).*(?:ray|segment|line)|"
-            r"elements\s*of\s*geometry|geometry\s*explorer|point.*line",
+            r"elements\s*of\s*geometry|geometry\s*explorer|end\s*points?)",
             re.I,
         ),
         _geometry_basics_spec,
@@ -853,7 +862,11 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "The intersection solves both equations.",
     ),
     (
-        re.compile(r"y\s*=\s*mx|slope|intercept|linear\s*equation.*variable|two\s*variable", re.I),
+        re.compile(
+            r"y\s*=\s*mx|slope|intercept|linear\s*equation.*variable|two\s*variable|"
+            r"graph\s+of\s+y\s*=|y\s*=\s*-?\d*\.?\d*\s*x\b",
+            re.I,
+        ),
         _linear_graph_spec,
         "Linear Equations in Two Variables",
         "See how m and c change the graph of y = mx + c.",
@@ -861,7 +874,8 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
     ),
     (
         re.compile(
-            r"sum.*interior.*triangle|180.*triangle|angles?\s*rearrang|angles?\s*sums?|"
+            r"sum.*interior.*triangle|180.*triangle|angles?\s*rearrang|angles?\s*sums?|third\s+angle|"
+            r"angles?\b.{0,40}add\s+up\s+to\s+180|"
             r"\b(three|3)\s+angles?\b",
             re.I,
         ),
@@ -889,7 +903,11 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "Different corner positions create different quadrilateral types.",
     ),
     (
-        re.compile(r"mean|median|mode|statistics|bar\s*graph|dataset|marks\s*of\s*student", re.I),
+        re.compile(
+            r"\b(?:(?:arithmetic\s+)?mean\s+(?:of|is|=)|find\s+the\s+mean|the\s+mean\b|average\s+of|median|mode\s+(?:of|is)|"
+            r"statistics|bar\s*graphs?|histograms?|data\s*set|dataset|marks\s+of\s+(?:the\s+)?students?)\b",
+            re.I,
+        ),
         _statistics_lab_spec,
         "Statistics Lab",
         "Edit data and watch mean, median, mode update.",
@@ -915,7 +933,7 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "Box length = sheet length − 2×cut; volume = l × w × h.",
     ),
     (
-        re.compile(r"(?<!perfect\s)cube|3d.*side|surface\s*area.*volume", re.I),
+        re.compile(r"(?<!perfect\s)\bcubes?\b(?!\s*roots?)|cuboids?|3d.*side|surface\s*area.*volume", re.I),
         _mensuration_cube_spec,
         "Cube — Surface Area & Volume",
         "Rotate a cube and change its side length.",

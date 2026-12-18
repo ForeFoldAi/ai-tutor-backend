@@ -457,6 +457,11 @@ def classify_followup_intent(
             return IntentClassification(FollowupType.CONTINUE_EXPLANATION, 0.95, "regex")
         return IntentClassification(FollowupType.NEW_TOPIC, 0.95, "regex")
 
+    # "1+2+3+4+5=?" has no words for BGE to read: its nearest prototype was
+    # "explain in simpler words" (SIMPLIFY), which re-asked the prior question.
+    if regex_intent == FollowupType.NEW_TOPIC and not re.search(r"[A-Za-z]", q):
+        return IntentClassification(FollowupType.NEW_TOPIC, 0.95, "regex")
+
     # Route the low-confidence catch-all through BGE regardless of length
     # instead of only trusting it past 3 words.
     should_try_bge = (

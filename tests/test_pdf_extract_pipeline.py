@@ -130,3 +130,23 @@ def test_persistable_ml_asset_from_extracted():
     assert row.content_kind == "table"
     assert row.page_index == 2
     assert row.structured_content.startswith("|")
+
+
+def test_panel_marker_after_figure_label():
+    from app.services.pdf_extract_pipeline.figure_pairing import _PANEL_AFTER_LABEL_RE, label_key
+
+    assert _PANEL_AFTER_LABEL_RE.match(". (2) Robinson Projection").group(1) == "2"
+    assert _PANEL_AFTER_LABEL_RE.match(" (b) side view").group(1) == "b"
+    assert _PANEL_AFTER_LABEL_RE.match(". The five oceans") is None
+    assert label_key({"fig_number": "1.2", "panel": "2"}) == "1.2#2"
+    assert label_key({"fig_number": "1.5", "panel": None}) == "1.5"
+
+
+def test_dedupe_keeps_both_panels_of_one_figure():
+    from app.services.pdf_extract_pipeline.bridge import _dedupe_figure_assets
+    from app.services.pdf_extract_pipeline.types import ExtractedAsset
+
+    a = ExtractedAsset(asset_type="figure", page_no=3, image_bytes=b"x", number="1.2", panel="1", bbox=(0, 0, 500, 400))
+    b = ExtractedAsset(asset_type="figure", page_no=3, image_bytes=b"y", number="1.2", panel="2", bbox=(0, 450, 500, 850))
+    kept = _dedupe_figure_assets([a, b])
+    assert sorted(x.panel for x in kept if x.number == "1.2") == ["1", "2"]

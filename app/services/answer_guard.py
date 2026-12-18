@@ -27,9 +27,33 @@ _ATTEMPT_RE = re.compile(
 )
 _NOT_ATTEMPT_RE = re.compile(
     r"\b(?:explain|why|how (?:do|to|did)|hint|help|another|next|more|harder|easier|"
-    r"new question|repeat|again|what is|what's|tell me|show me)\b",
+    r"new question|repeat|again|what is|what's|tell me|show me|find|calculate|compute|solve)\b",
     re.I,
 )
+# "1+2+3+4+5=?" / "1 + 2 + 3 = ?" — the student is asking a sum, not answering the last check.
+_NEW_MATH_QUESTION_RE = re.compile(
+    r"(?:=\s*\?\s*$)|(?:^\s*-?\d+(?:\.\d+)?(?:\s*[+\-−–*/×÷x]\s*-?\d+(?:\.\d+)?)+\s*\?\s*$)",
+    re.I,
+)
+
+
+def looks_like_new_math_question(query: str) -> bool:
+    """True when the student poses their own arithmetic ("1+2+3+4+5=?"), not a check answer."""
+    t = (query or "").strip()
+    if not t or len(t) > 80:
+        return False
+    if _NEW_MATH_QUESTION_RE.search(t):
+        return True
+    # Unanswered expression with a question mark ("what do you get for 4+5+6?")
+    if "?" in t:
+        try:
+            from app.services.spoken_arithmetic import asked_expression
+
+            if asked_expression(t):
+                return True
+        except Exception:
+            pass
+    return False
 _PRAISE_RE = re.compile(
     r"\b(?:that'?s|that is|you'?re|you are|is|absolutely|exactly|yes|yep)\s+(?:absolutely\s+|exactly\s+|totally\s+|completely\s+)?"
     r"(?:correct|right|spot on|perfect)\b|\b(?:well done|great job|good job|nice work|excellent|perfect|"
@@ -58,7 +82,13 @@ def _last_assistant(history: list[dict] | None) -> str:
 def check_in_verdict(query: str, history: list[dict] | None, *, class_level: str = "") -> CheckVerdict | None:
     """Exact verdict on the student's answer to the tutor's last question, or None."""
     q = (query or "").strip()
-    if not q or len(q.split()) > 25 or not _ATTEMPT_RE.search(q) or _NOT_ATTEMPT_RE.search(q):
+    if (
+        not q
+        or len(q.split()) > 25
+        or not _ATTEMPT_RE.search(q)
+        or _NOT_ATTEMPT_RE.search(q)
+        or looks_like_new_math_question(q)
+    ):
         return None
     prev = _last_assistant(history)
     if "?" not in prev:

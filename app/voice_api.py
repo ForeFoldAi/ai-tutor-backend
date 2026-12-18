@@ -688,6 +688,9 @@ async def _handle_voice_transcribe(
             return {"transcript": text, "provider": "groq", "confidence": cloud["confidence"], "rejected": False}
         if not whisper_available():
             raise HTTPException(status_code=503, detail="Cloud STT failed and no local Whisper.")
+        # Local base.en is weaker on accents and lone numbers; a run of these means Groq is
+        # rate-limited or out of keys, which is the usual cause of a sudden accuracy drop.
+        logger.warning("voice STT fell back to local Whisper (Groq unavailable)")
     try:
         result = await transcribe_audio_bytes(
             data,

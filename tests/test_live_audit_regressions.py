@@ -319,8 +319,9 @@ def test_vague_follow_up_still_uses_history():
          "A = 5000(1.1)^2 = 6050, CI = 1050.", "compound-interest-visual"),
         ("CLASS_8", "Solve 3x + 5 = 20", "3x = 15, so x = 5.", "algebra-stepper"),
         ("CLASS_9", "Find the hypotenuse if the other sides are 6 and 8", "h² = 36 + 64 = 100, h = 10.", "pythagoras"),
-        # Nothing names a topic: no panel, not the per-class default ("Graphs" for all of Class 8).
-        ("CLASS_8", "What is the square root of 144?", "It is 12 because 12 x 12 = 144.", None),
+        # Never the per-class default ("Graphs" for all of Class 8). "Square root of 144" now names
+        # its topic: Class 8 finds square roots by prime factorisation, so the factor tree (2026-12-15).
+        ("CLASS_8", "What is the square root of 144?", "It is 12 because 12 x 12 = 144.", "factor-tree"),
     ],
 )
 def test_lab_for_common_questions(cls, q, a, expected):

@@ -7,6 +7,7 @@ No caption-anchored fallback. If the ML pipeline fails, extraction fails.
 from __future__ import annotations
 
 import logging
+import re
 from io import BytesIO
 
 from PIL import Image
@@ -20,7 +21,7 @@ from app.services.image_service.pdf_extraction_types import (
 )
 from app.services.image_service.textbook_image_display import normalize_image_blob
 from app.services.pdf_extract_pipeline.pipeline import get_pipeline
-from app.services.pdf_extract_pipeline.types import ExtractedAsset, PersistableMlAsset, PipelineResult
+from app.services.pdf_extract_pipeline.types import ExtractedAsset, PersistableMlAsset, PipelineResult, asset_figure_key
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,12 @@ def _asset_to_paired_figure(
     fname = None
     if asset.number and asset.asset_type == "figure":
         safe_num = asset.number.replace(".", "_")
-        fname = f"fig_{safe_num}.jpg"
+        panel = getattr(asset, "panel", None)
+        # Later panels ("Fig. 1.2. (2)") get their own file; the first keeps fig_1_2.jpg.
+        if panel and panel not in ("1", "a", "i"):
+            fname = f"fig_{safe_num}_p{re.sub(r'[^0-9a-z]', '', panel)}.jpg"
+        else:
+            fname = f"fig_{safe_num}.jpg"
 
     return PairedFigure(
         page_number=asset.page_no,
@@ -92,11 +98,12 @@ def _dedupe_figure_assets(assets: list[ExtractedAsset]) -> list[ExtractedAsset]:
         if asset.asset_type != "figure":
             continue
         if asset.number:
-            current = numbered.get(asset.number)
+            key = asset_figure_key(asset.number, getattr(asset, "panel", None)) or asset.number
+            current = numbered.get(key)
             if current is None or figure_asset_priority(asset.source, asset.bbox) > figure_asset_priority(
                 current.source, current.bbox
             ):
-                numbered[asset.number] = asset
+                numbered[key] = asset
         else:
             unnumbered.append(asset)
     return list(numbered.values()) + unnumbered

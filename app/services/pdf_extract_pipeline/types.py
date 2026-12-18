@@ -84,6 +84,15 @@ class ExtractedAsset:
     nearby_after: str = ""
     bbox: tuple[int, int, int, int] | None = None
     source: str = "layout"
+    # "2" for the second panel of a figure printed as "Fig. 1.2. (1) …" / "Fig. 1.2. (2) …".
+    panel: str | None = None
+
+
+def asset_figure_key(number: str | None, panel: str | None) -> str | None:
+    """Figure identity for de-duplication: "1.2" and "1.2#2" are different pictures."""
+    if not number:
+        return None
+    return f"{number}#{panel}" if panel else number
 
 
 @dataclass

@@ -531,6 +531,7 @@ def should_emit_panel(
             "sqrt-number-line",
             "geometry-construction",
             "number-line",
+            "integer-line",
             "factor-tree",
         ):
             # Keep Interactive Exploration when query/catalog chose a specific lab.
@@ -541,8 +542,8 @@ def should_emit_panel(
     # Seed sliders only from quantities whose unit / name fits that slider; otherwise keep
     # the template defaults (a lab with neutral defaults beats one showing wrong numbers).
     grounded = ground_sliders(panel, answer)
-    if kind == "math" and vt == "number-line":
-        grounded = seed_number_line(grounded, answer)
+    if kind == "math" and vt in ("number-line", "integer-line"):
+        grounded = seed_number_line(grounded, answer, query=query)
     elif kind == "math":
         grounded = seed_operands(grounded, answer)
     return grounded
@@ -586,28 +587,54 @@ def seed_operands(panel: dict[str, Any] | None, answer: str) -> dict[str, Any] |
     return {**panel, "visualization": {**viz, "sliders": new_sliders}}
 
 
-def seed_number_line(panel: dict[str, Any] | None, answer: str) -> dict[str, Any] | None:
+# number-line uses start/jump; integer-line (Class 6+) uses pos/move — same picture.
+_LINE_SLIDER_IDS = {
+    "number-line": ("start", "jump"),
+    "integer-line": ("pos", "move"),
+}
+
+
+def seed_number_line(
+    panel: dict[str, Any] | None,
+    answer: str,
+    *,
+    query: str = "",
+) -> dict[str, Any] | None:
     """Start the number line on the sum being talked about: "4 plus 5 plus 6" → start 4, jump 5.
 
-    The template opens at 3 + 4 (or 5 + 3) whatever was asked, so a student asked for
-    4 + 5 + 6 watched an unrelated jump. Only the first step is shown: the lab draws one
-    jump and stating the full total would give the answer to the check question away.
+    The template opens at 3 + 4 (or −2 + 5 on integer-line) whatever was asked, so a student
+    asked for 2 + 3 + 4 + 5 watched an unrelated jump. Only the first step is shown: the lab
+    draws one jump and stating the full total would give the answer to the check question away.
     """
     from app.services.spoken_arithmetic import first_operation
 
     viz = (panel or {}).get("visualization")
     if not isinstance(viz, dict):
         return panel
-    op = first_operation(answer)
+    vt = str(viz.get("visualizationType") or panel.get("visualizationType") or "")
+    pair = _LINE_SLIDER_IDS.get(vt)
+    if not pair:
+        # Infer from slider ids when type is missing/renamed by pass-2.
+        ids = {str(s.get("id")) for s in (viz.get("sliders") or []) if isinstance(s, dict)}
+        if {"start", "jump"} <= ids:
+            pair = ("start", "jump")
+        elif {"pos", "move"} <= ids:
+            pair = ("pos", "move")
+        else:
+            return panel
+    start_id, jump_id = pair
+    op = first_operation(answer) or first_operation(query) or first_operation(
+        f"{answer}\n{query}".strip()
+    )
     if not op:
         return panel
     start, jump = (int(v) if float(v).is_integer() else v for v in op)
     sliders = []
     for s in viz.get("sliders") or []:
-        if not isinstance(s, dict) or s.get("id") not in ("start", "jump"):
+        if not isinstance(s, dict) or s.get("id") not in pair:
             sliders.append(s)
             continue
-        value = start if s["id"] == "start" else jump
+        value = start if s["id"] == start_id else jump
         s2 = dict(s)
         try:
             lo, hi = float(s2.get("min", value)), float(s2.get("max", value))
@@ -617,7 +644,7 @@ def seed_number_line(panel: dict[str, Any] | None, answer: str) -> dict[str, Any
         s2["min"] = min(lo, value)
         s2["max"] = max(hi, value)
         sliders.append(s2)
-    if not any(isinstance(s, dict) and s.get("id") == "start" for s in sliders):
+    if not any(isinstance(s, dict) and s.get("id") == start_id for s in sliders):
         return panel
     return {**panel, "visualization": {**viz, "sliders": sliders}}
 
@@ -906,10 +933,17 @@ def resolve_grounded_panel(
     if catalog_panel and not extract_answer_numbers(answer or text):
         vt = panel_type(catalog_panel, kind)
         if type_affinity_score(text, vt, kind) >= AFFINITY_THRESHOLD:
-            return catalog_panel
+            return should_emit_panel(catalog_panel, answer, kind=kind, query=query) or catalog_panel
     # Keep Interactive Exploration for math: emit catalog/first even if affinity was soft.
+    # Still seed number/integer lines so Class 8 "2+3+4+5" does not open on the −2 + 5 default.
     if kind == "math":
         for fallback in (catalog_panel, first_panel):
             if fallback and panel_type(fallback, kind) not in ("", "generic"):
+                seeded = should_emit_panel(fallback, answer, kind=kind, query=query)
+                if seeded is not None:
+                    return seeded
+                vt = panel_type(fallback, kind)
+                if vt in ("number-line", "integer-line"):
+                    return seed_number_line(fallback, answer, query=query) or fallback
                 return fallback
     return None

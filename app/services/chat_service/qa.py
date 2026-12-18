@@ -256,6 +256,7 @@ from app.services.chat_service.prompts import (
     _mentor_profile_for_turn,
     _prepare_math_engine_block,
     _safe_build_chat_messages,
+    active_topic_lesson_block,
     build_session_greeting,
 )
 from app.services.chat_service.postprocess import _mistral_token_limit_for_answer_type
@@ -795,6 +796,7 @@ async def chapter_aware_qa(
     agent_mode: str | None = None,
     image_ids: list[str] | None = None,
     student_user_id: int | None = None,
+    lesson_context: str | None = None,
 ) -> tuple[str, list[dict], dict | None, dict | None]:
     """
     Retrieve relevant chunks from ChromaDB and answer via Mistral (async).
@@ -1162,6 +1164,7 @@ async def chapter_aware_qa(
         dialogue_act=dialogue_act_resolved,
         image_understanding_block=image_block,
         math_engine_override=math_override,
+        lesson_context=lesson_context,
     )
     if messages is not None and check_in is not None:
         messages[0]["content"] = messages[0]["content"] + "\n\n" + verdict_block(check_in)
@@ -1565,6 +1568,7 @@ async def chapter_aware_qa_stream(
     prefers_short: bool = False,
     quiz_state: dict | None = None,
     overview_part: int | None = None,
+    lesson_context: str | None = None,
 ) -> AsyncIterator[str]:
     """
     Streaming version of chapter_aware_qa.
@@ -2284,6 +2288,9 @@ async def chapter_aware_qa_stream(
             )
             if lia and lia.get("prompt_instructions"):
                 messages[0]["content"] = messages[0]["content"] + "\n\n" + lia["prompt_instructions"]
+        lesson_block = active_topic_lesson_block(lesson_context)
+        if lesson_block and messages and messages[0].get("role") == "system":
+            messages[0]["content"] = messages[0]["content"] + "\n\n" + lesson_block
     else:
         text_coverage = coverage_guidance
         if dialogue_act_resolved == "intro":
@@ -2336,6 +2343,7 @@ async def chapter_aware_qa_stream(
             explained_points=explained_points,
             quiz_feedback_block=quiz_feedback_block,
             overview_part=overview_parts,
+            lesson_context=lesson_context,
             **prefetched,
         )
 

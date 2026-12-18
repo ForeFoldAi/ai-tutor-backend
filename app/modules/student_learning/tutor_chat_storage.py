@@ -21,6 +21,8 @@ _EXTRAS_KEYS = (
     "channel",
     "checked",
     "rating",
+    # Topic lesson progress under the answer (topic, part, score) — survives a reload.
+    "lesson_card",
 )
 
 

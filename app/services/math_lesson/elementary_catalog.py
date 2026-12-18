@@ -270,7 +270,10 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Only a hexagon is shown. 3D analogue: hexagonal prism.",
     ),
     (
-        re.compile(r"\b(count|counting|how\s+many|objects?|apples?|stars?)\b", re.I),
+        # "How many" alone pulled this Class 1 panel into a Class 8 speed problem (2026-12-15).
+        # Class 1-3 only (visual_catalog._rules_for_class). Even there, a bare "how many" is not
+        # counting ("how many hours") — it has to be about objects.
+        re.compile(r"\b(count|counting|how\s+many\s+(?:objects?|apples?|stars?|balls?|things|dots|toys|birds|flowers)|objects?|apples?|stars?)\b", re.I),
         lambda: _viz(
             "counting",
             "Counting Objects",
@@ -287,7 +290,11 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Each object is one count.",
     ),
     (
-        re.compile(r"\b(number\s*line|jump|forward|backward|addition|subtract|add|plus|minus)\b", re.I),
+        re.compile(
+            r"\b(number\s*line|jumps?\s+(?:forward|back)|steps?\s+(?:forward|back)|addition|subtraction|subtract|take\s+away)\b|"
+            r"(?<![\d.])\d+\s*(?:\+|-|−|plus|minus)\s*\d+(?![\d.])(?!\s*[x×*/÷^])|\badd\s+\d+(?![\d.])",
+            re.I,
+        ),
         lambda: _viz(
             "number-line",
             "Number Line Explorer",
@@ -304,7 +311,7 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Moving right adds; moving left subtracts.",
     ),
     (
-        re.compile(r"\b(place\s*value|ones|tens|hundreds|thousands|digit|expand)\b", re.I),
+        re.compile(r"\b(place\s*values?|(?:ones|tens|hundreds|thousands)\s+(?:place|digit|column)|expanded\s+form|face\s+value)\b", re.I),
         lambda: _viz(
             "place-value",
             "Place Value Blocks",
@@ -338,7 +345,11 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "3 × 4 means 3 rows of 4.",
     ),
     (
-        re.compile(r"\b(division|divide|share\s*equally|quotient|remainder)\b", re.I),
+        re.compile(
+            r"\b(division|divide\s+\d+|\d+\s+divided\s+by\s+\d+|shared?\b[\w\s]{0,30}\bequally|equally\s+(?:among|between)|"
+            r"equal\s+groups|quotient)\b",
+            re.I,
+        ),
         lambda: _viz(
             "bar-model",
             "Division Bar Model",
@@ -355,7 +366,8 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
     ),
     (
         re.compile(
-            r"\b(?:fraction|fractions|numerator|denominator)\b|"
+            r"\b(?:fraction|fractions|numerator|denominator|one\s+half|halves|half\s+of|quarters?\s+of|thirds?\s+of)\b|"
+            r"(?<![\w/])\d{1,2}\s*/\s*\d{1,2}(?![\w/])\s*(?:and|\+|-|of|is|$)|"
             r"\b\d+\s*/\s*\d+\s*[+\-×x*÷]\s*\d+\s*/\s*\d+",  # 2/3 + 1/4
             re.I,
         ),
@@ -373,7 +385,7 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "1/4 means the whole is cut into 4 equal parts and 1 part is taken.",
     ),
     (
-        re.compile(r"\b(decimal|tenth|hundredth|point\s*\d)\b", re.I),
+        re.compile(r"\b(decimals?|tenths?|hundredths?|thousandths?|point\s*\d|\d+\.\d+)\b", re.I),
         lambda: _viz(
             "decimal-blocks",
             "Decimal Place Value",
@@ -400,7 +412,34 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "25% = 25 out of 100.",
     ),
     (
-        re.compile(r"\b(ratio|proportion|scale\s*factor|mix)\b", re.I),
+        re.compile(
+            r"\b(speed|velocity|km\s*/\s*h|kmph|km\s*per\s*hour|kilomet(?:er|re)s?\s+(?:per|an|in\s+an?)\s+hour|"
+            r"met(?:er|re)s?\s+per\s+second|m\s*/\s*s|distance\s+(?:travel(?:l)?ed|covered)|time\s+taken|"
+            r"(?:time|distance)\s*(?:=|is)\s*(?:distance|speed))\b",
+            re.I,
+        ),
+        lambda: _viz(
+            "concept-explorer",
+            "Speed, Distance and Time",
+            "Change the distance and the speed and watch the time. Double the speed: the time halves.",
+            sliders=[
+                {"id": "distance", "label": "Distance (km)", "min": 0, "max": 300, "step": 10, "default": 120},
+                {"id": "speed", "label": "Speed (km/h)", "min": 5, "max": 120, "step": 5, "default": 40},
+            ],
+            calcs=[
+                {"id": "time", "label": "Time (h) = Distance ÷ Speed", "formula": "distance / speed", "unit": "h"},
+            ],
+            buttons=[
+                {"id": "animate", "label": "▶ Explore", "action": "animate"},
+                {"id": "reset", "label": "Reset", "action": "reset"},
+            ],
+        ),
+        "Speed, Distance and Time",
+        "Find time, speed or distance from the other two.",
+        "Distance = Speed × Time, so Time = Distance ÷ Speed. Speed and time are inversely proportional.",
+    ),
+    (
+        re.compile(r"\b(ratios?|proportion|scale\s*factor|mix)\b|\b\d+\s*:\s*\d+\b(?!\s*(?:am|pm|a\.m|p\.m))", re.I),
         lambda: _viz(
             "ratio-bar",
             "Ratio Bar Model",
@@ -416,7 +455,7 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "2:3 means 2 parts to 3 parts.",
     ),
     (
-        re.compile(r"\b(negative|integer|integers|below\s*zero|number\s*line.*integer)\b", re.I),
+        re.compile(r"\b(negative|integer|integers|below\s*zero|number\s*line.*integer)\b|(?:^|[\s(=])[-−]\d+\b", re.I),
         lambda: _viz(
             "integer-line",
             "Integer Number Line",
@@ -454,7 +493,11 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "The short hand shows hours; the long hand shows minutes.",
     ),
     (
-        re.compile(r"\b(rupee|rupees|money|coin|note|cost|price|change)\b", re.I),
+        re.compile(
+            r"\b(rupees?|money|coins?|₹|rs\.?\s*\d|paise|(?:\d+\s*(?:rupee\s*)?|rupee\s+)notes?|costs?|price|"
+            r"(?:get|give|gets|return|in)\s+(?:\w+\s+){0,3}change|change\s+(?:back|of\s+\d))\b",
+            re.I,
+        ),
         lambda: _viz(
             "money",
             "Money Counter",
@@ -470,7 +513,11 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "Count each type and add for the total.",
     ),
     (
-        re.compile(r"\b(pattern|sequence|next\s*term|shape\s*pattern)\b", re.I),
+        re.compile(
+            r"\b(patterns?|sequences?|next\s*(?:term|number)|shape\s*pattern|n\s*-?\s*th\s+term|arithmetic\s+progressions?|"
+            r"A\.?P\.?|common\s+difference)\b",
+            re.I,
+        ),
         lambda: _viz(
             "pattern",
             "Pattern Builder",
@@ -486,7 +533,6 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
     (
         re.compile(
             r"\b("
-            r"difference\s+between|compare|comparison|how\s+are|vs\.?|"
             r"square.*rectangle|rectangle.*square"
             r")\b",
             re.I,
@@ -540,7 +586,7 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "The hypotenuse is the longest side.",
     ),
     (
-        re.compile(r"\b(?:sine|cosine|tangent|trigonometry|trig|sohcahtoa)\b|\b(?:sin|cos|tan|cosec|sec|cot)\s*(?:\d|θ|\(|[a-z]\b)", re.I),
+        re.compile(r"\b(?:sine|cosine|tangent|trigonometry|trig|sohcahtoa)\b|\b(?:sin|cos|tan|cosec|sec|cot)\b\s*(?:\d|θ|\(|[a-z]\b)", re.I),
         lambda: _viz(
             "trig-basic",
             "Trigonometry Explorer",
@@ -557,7 +603,8 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
             r"\b(perfect\s*(?:cube|square)|smallest\s+number\s+by\s+which|"
             r"multipl(?:y|ied)\s+to\s+(?:obtain|get|make)|"
             r"hcf|lcm|g\.?c\.?d\.?|highest\s*common|lowest\s*common|least\s*common|"
-            r"factor\s*tree|prime\s*factors?|prime\s*factori[sz]ation|common\s*factor)\b",
+            r"factor\s*tree|prime\s*factors?|prime\s*factori[sz]ation|common\s*factor|"
+            r"(?:square|cube)\s*roots?\s+of\s+\d+)\b",
             re.I,
         ),
         lambda: _viz(

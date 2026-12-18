@@ -729,3 +729,26 @@ def test_llm_second_opinion_fails_safe_on_error(mock_other):
         ))
     assert early is None
     assert _rest[-1].startswith("CHAPTER COVERAGE: RELATED")
+
+
+def test_misheard_ignores_plurals_of_real_words():
+    """The macOS word list has no plurals: 'words' read as garble → 'did you mean Workers?'."""
+    from app.services.chapter_scope import misheard_term_guess
+
+    ch1_id = "11111111-1111-1111-1111-111111111111"
+    docs = [_doc("If 6 workers finish the work in 10 days, how many workers are needed?", ch1_id)]
+    assert misheard_term_guess("explain in simpler words", docs=docs, chapter_names=[]) is None
+
+
+def test_misheard_only_checks_the_students_own_words():
+    """Text the pipeline appends to the search query must never be 'misheard'."""
+    from app.services.chapter_scope import misheard_term_guess
+
+    ch1_id = "11111111-1111-1111-1111-111111111111"
+    docs = [_doc("Babur founded the Mughal empire.", ch1_id)]
+    assert misheard_term_guess(
+        "1+2+3=? tell the muggles", docs=docs, chapter_names=[], student_text="1+2+3=?"
+    ) is None
+    assert misheard_term_guess(
+        "tell me about the muggles", docs=docs, chapter_names=[], student_text="tell me about the muggles"
+    ) == "mughal"

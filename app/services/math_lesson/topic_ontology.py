@@ -193,7 +193,11 @@ def pick_ontology_topic(query: str, class_level: str = "") -> dict[str, Any] | N
         if not name:
             continue
         # Whole-phrase match with word boundaries (avoids "rational" inside "irrational")
-        if not re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", q):
+        m = re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", q)
+        if not m:
+            continue
+        # "prime factorisation" (HCF, factor tree) is not the algebra topic "Factorisation".
+        if q[max(0, m.start() - 6) : m.start()] == "prime ":
             continue
         score = 100 + min(80, len(name))
         if _band_matches_class(str(topic.get("class") or ""), class_num):

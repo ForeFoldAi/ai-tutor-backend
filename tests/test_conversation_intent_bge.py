@@ -116,3 +116,14 @@ def test_hybrid_still_trusts_confident_continue_match(mock_bge_small_talk_protot
     result = classify_followup_intent("go on")
     assert result.followup_type == FollowupType.CONTINUE_EXPLANATION
     assert result.method == "regex"
+
+
+def test_pure_math_expression_never_bge_relabelled():
+    """'1+2+3+4+5=?' has no words: BGE matched it to SIMPLIFY ('explain in simpler words')."""
+    with patch(
+        "app.services.conversation_intent_classifier._classify_by_bge",
+        side_effect=AssertionError("BGE must not run on a bare math expression"),
+    ):
+        history = [{"role": "user", "content": "1+2+3+4+5=?"}]
+        for q in ("1+2+3+4+5=?", "1+2+3+5=?", "12 × 4 = ?"):
+            assert classify_followup_intent(q, history).followup_type == FollowupType.NEW_TOPIC

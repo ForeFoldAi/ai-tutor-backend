@@ -143,6 +143,46 @@ def _grade_band_default(class_num: int, class_level: str) -> dict[str, Any]:
     return _lesson("Mathematics Explorer", "Explore with sliders.", "Move sliders and observe.", band[-1][2](), level)
 
 
+# Primary-school panels and the highest class they suit. Above it they look like a mistake:
+# apple counting in a Class 8 speed problem, sweet-sharing for "divided by x + 1",
+# a ones/tens chart for "the tenths digit".
+_CLASS_CEILING_BY_TYPE = {
+    "counting": 3,
+    "place-value": 5,
+    "multiplication-grid": 5,
+    "clock-time": 5,
+    "bar-model": 6,
+    "money": 6,
+}
+# Rules sharing a type with a senior panel are capped by name: "Number Line" (jumps for
+# 3 + 2) vs "Real Numbers on the Number Line" (√2, Class 9).
+_CLASS_CEILING_BY_CONCEPT = {"Number Line": 5}
+
+
+def _rule_ceiling(rule: tuple) -> int:
+    try:
+        vtype = str(rule[1]().get("visualizationType") or "")
+    except Exception:
+        vtype = ""
+    return min(_CLASS_CEILING_BY_TYPE.get(vtype, 99), _CLASS_CEILING_BY_CONCEPT.get(str(rule[2]), 99))
+
+
+def _rules_for_class(class_level: str) -> list:
+    rules = _TOPIC_RULES + ELEMENTARY_TOPIC_RULES
+    if not class_level:
+        return rules
+    class_num = _parse_class_num(class_level)
+    return [r for r in rules if class_num <= _rule_ceiling(r)]
+
+
+def is_too_early_for_class(lesson: dict[str, Any] | None, class_level: str) -> bool:
+    """A Class 1-3 panel (apple counting) chosen for an older student."""
+    if not class_level:
+        return False
+    vtype = str(((lesson or {}).get("visualization") or {}).get("visualizationType") or "")
+    return _parse_class_num(class_level) > _CLASS_CEILING_BY_TYPE.get(vtype, 99)
+
+
 def build_universal_math_visual(query: str, class_level: str = "") -> dict[str, Any]:
     """Always returns a student-friendly visualization for any math query."""
     q = (query or "").strip()
@@ -212,7 +252,7 @@ def match_math_visualization(
             level,
         )
 
-    all_rules = _TOPIC_RULES + ELEMENTARY_TOPIC_RULES
+    all_rules = _rules_for_class(class_level)
 
     # Ontology-first when the query names a syllabus topic (guarantees Class 1–10 coverage).
     ont = pick_ontology_topic(q, class_level)
@@ -263,7 +303,7 @@ def names_math_topic(text: str, class_level: str = "") -> bool:
     return bool(
         TRAPEZIUM_AREA_RE.search(t)
         or pick_ontology_topic(t, class_level)
-        or pick_best_visualization_rule(t, _TOPIC_RULES + ELEMENTARY_TOPIC_RULES)
+        or pick_best_visualization_rule(t, _rules_for_class(class_level))
     )
 
 
@@ -276,7 +316,7 @@ def match_query_topic_visualization(query: str, class_level: str = "") -> dict[s
     if not q:
         return None
     if not pick_ontology_topic(q, class_level) and not pick_best_visualization_rule(
-        q, _TOPIC_RULES + ELEMENTARY_TOPIC_RULES
+        q, _rules_for_class(class_level)
     ):
         return None
     return match_math_visualization(q, class_level)

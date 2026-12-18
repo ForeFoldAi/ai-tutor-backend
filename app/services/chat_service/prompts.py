@@ -1225,6 +1225,18 @@ def _prepare_math_engine_block(
 _NOT_FETCHED = object()
 
 
+def active_topic_lesson_block(lesson_context: str | None) -> str:
+    """System addendum so a side question stays on the active topic lesson."""
+    text = (lesson_context or "").strip()
+    if not text:
+        return ""
+    return (
+        "ACTIVE TOPIC LESSON (answer the side question using chapter context; "
+        "do not invent that the topic has no steps — the lesson plan below is the teaching structure):\n"
+        + text[:4000]
+    )
+
+
 def _build_chat_messages(
     query: str,
     context: str,
@@ -1253,6 +1265,7 @@ def _build_chat_messages(
     explained_points: list[str] | None = None,
     quiz_feedback_block: str = "",
     overview_part: tuple[int, int] | None = None,
+    lesson_context: str | None = None,
 ) -> list[dict[str, str]]:
     from app.services.chat_service.turn_rules import build_turn_rules, quiz_count, requested_count
     from app.services.section_heading import HeadingScope
@@ -1755,6 +1768,9 @@ def _build_chat_messages(
         system = system + "\n\n" + grounding
     if lean:
         system = re.sub(r"\n{3,}", "\n\n", system).strip()
+    lesson_block = active_topic_lesson_block(lesson_context)
+    if lesson_block:
+        system = system + "\n\n" + lesson_block
     section_block = ""
     if section_instruction.strip():
         section_block = f"\n\nTEXTBOOK SCOPE:\n{section_instruction.strip()}\n"

@@ -298,7 +298,8 @@ def _extract_math(t: str) -> tuple[str | None, dict[str, float], str]:
 
     if (
         re.search(
-            r"\b(to\s+the\s+power|exponent|powers?\s+of|multipl(?:y|ied)\s+by\s+itself)\b|\d+\s*\^\s*\d+",
+            r"\b(to\s+the\s+power|exponent|powers?\s+of|multipl(?:y|ied)\s+by\s+itself)\b|\d+\s*\^\s*\d+|"
+            r"\b\d+\s+(?:squared|cubed)\b",
             t,
             re.I,
         )
@@ -319,6 +320,11 @@ def _extract_math(t: str) -> tuple[str | None, dict[str, float], str]:
             if m2:
                 params["base"] = float(m2.group(1))
                 params["exponent"] = float(m2.group(2))
+        if "base" not in params:
+            m4 = re.search(r"\b(\d+)\s+(squared|cubed)\b", t, re.I)
+            if m4:
+                params["base"] = float(m4.group(1))
+                params["exponent"] = 2.0 if m4.group(2).lower() == "squared" else 3.0
         # Prefer explicit a^b = c, else compute for small integer exponents (avoid 2x2=4 trap).
         m3 = re.search(r"(\d+)\s*\^\s*(\d+)\s*=\s*(\d+)", t)
         if m3:
