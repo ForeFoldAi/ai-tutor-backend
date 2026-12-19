@@ -314,6 +314,38 @@ def test_plan_topic_retries_then_gives_up(monkeypatch):
     assert plan is None and len(calls) == 2
 
 
+def test_fit_plan_source_keeps_prompt_under_input_limit():
+    overhead = "x" * 8800  # instructions + header, about the real size
+    long_text = ("A square number is a number times itself. " * 400).strip()  # ~17k chars
+    out = tl.fit_plan_source(long_text, overhead, budget_tokens=6500)
+    assert len(out) < len(long_text)
+    assert out.endswith(".")  # cut at a sentence end
+    # Real math text runs ~3 chars/token: the whole prompt stays under Groq's 7,000.
+    assert (len(overhead) + len(out)) / 3.0 < 7000
+    short = "Short topic text."
+    assert tl.fit_plan_source(short, overhead, budget_tokens=6500) == short
+
+
+def test_plan_topic_sends_trimmed_text_for_long_topic(monkeypatch):
+    tl._mem.clear()
+    monkeypatch.setattr(tl, "_load", lambda key: None)
+    monkeypatch.setattr(tl, "_save", lambda key, data: None)
+    sent = []
+
+    def fake_complete(messages, **kw):
+        if "editor" in messages[0]["content"]:
+            return messages[1]["content"]
+        sent.append(sum(len(m["content"]) for m in messages))
+        return "```json\n" + json.dumps(_plan()) + "\n```"
+
+    long_source = SOURCE + (" Sakchi grew into a steel town." * 700)
+    tl.plan_topic(
+        long_source, upload_id="1", topic_title="Jamshedpur", chapter_name="c", subject_name="Social",
+        class_level="CLASS_8", figure_keys={"7.8"}, complete=fake_complete,
+    )
+    assert sent and sent[0] / 3.0 < 7000
+
+
 def test_point_covered_offline():
     assert tl.point_covered(
         "Sakchi was chosen for Asia's first steel plant due to proximity to iron ore.",

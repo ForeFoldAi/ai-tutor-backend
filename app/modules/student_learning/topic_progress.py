@@ -1333,6 +1333,10 @@ def format_chapter_topics_list_answer(
         lines.append(f"…and {n - 40} more.")
     lines.append("")
     lines.append("Which topic would you like to learn first?")
+    lines.append(
+        "Reply with its number or name. In **Learning** mode I'll teach it step by step; "
+        "in **Revision** mode I'll answer your questions about it."
+    )
     return "\n".join(lines)
 
 
