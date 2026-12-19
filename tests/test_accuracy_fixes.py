@@ -294,3 +294,26 @@ def test_confused_follow_up_reuses_verified_math_question():
     assert _math_followup_query(
         "i still don't really get it. can you explain it more simply?", hist, solve
     ) == "what does 2 to the power 5 actually mean?"
+
+
+def test_busy_fallback_drops_page_numbers_headings_and_prompts():
+    out = qa._busy_with_book(
+        "1.1 square numbers why called squares",
+        [_doc(
+            "A Square and A Cube\n3\nWrite the locker numbers that remain open. 1.1 Square Numbers\n"
+            "Why are the numbers, 1, 4, 9, 16, …, called squares? We know that the number of unit squares "
+            "in a square (the area of a square) is the product of its sides."
+        )],
+    )
+    assert out.startswith("I'm a little slow right now")
+    assert "product of its sides" in out
+    for junk in ("\n3\n", "locker", "A Square and A Cube", "Why are the numbers"):
+        assert junk not in out
+
+
+def test_busy_fallback_skips_passage_that_does_not_match():
+    out = qa._busy_with_book(
+        "Why do we put commas in big numbers like 1,00,000?",
+        [_doc("Its food has been kept at its neighbouring hundreds. Which of the two hundreds should the rabbit go to?")],
+    )
+    assert out == qa.CHAT_LLM_BUSY

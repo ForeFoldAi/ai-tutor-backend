@@ -550,7 +550,43 @@ _EXERCISE_CHUNK_RE = re.compile(
 )
 
 
-def _best_chunk_fallback(query: str, docs: list) -> str:
+# Textbook prompts and exercise lines read as nonsense when quoted as "what your textbook says".
+_FALLBACK_PROMPT_START_RE = re.compile(
+    r"^(?:write|find|fill|draw|try|can you|could you|do you|did you|look|observe|discuss|make|list|"
+    r"match|complete|check|think|solve|colou?r|answer|measure|let us|let's|figure it out|now,? find|"
+    r"which|what|why|how|where|when|who)\b",
+    re.I,
+)
+_FALLBACK_SMALL_WORDS = frozenset({"a", "an", "and", "the", "of", "in", "on", "to", "for", "with", "or"})
+
+
+def _fallback_lines(text: str) -> str:
+    """Drop page numbers and heading lines (e.g. "3", "A Square and A Cube", "1.1 Square Numbers")."""
+    kept = []
+    for line in (text or "").splitlines():
+        ln = line.strip()
+        if not ln or re.fullmatch(r"[\d\s.]+", ln):
+            continue
+        words = ln.split()
+        if not re.search(r"[.?!:;,]$", ln) and len(words) <= 8:
+            body = [w for w in words if w.lower() not in _FALLBACK_SMALL_WORDS and w[:1].isalpha()]
+            if re.match(r"^\d+(?:\.\d+)+\s+\S", ln) or (body and all(w[:1].isupper() for w in body)):
+                continue
+        kept.append(ln)
+    return "\n".join(kept)
+
+
+def _fallback_sentence_ok(sentence: str) -> bool:
+    p = sentence.strip()
+    return (
+        len(p.split()) >= 6
+        and not _CHUNK_NOISE_SENTENCE_RE.search(p)
+        and not p.endswith("?")
+        and not _FALLBACK_PROMPT_START_RE.match(p)
+    )
+
+
+def _best_chunk_fallback(query: str, docs: list, *, min_score: int = 0) -> str:
     from app.services.query_match import document_page, keyword_match_score
 
     best_text, best_score, best_page = "", -1, 10**9
@@ -567,18 +603,28 @@ def _best_chunk_fallback(query: str, docs: list) -> str:
         if score > best_score or (score == best_score and pg < best_page):
             best_score, best_page, best_text = score, pg, text
 
-    if not best_text:
+    if not best_text or best_score < min_score:
         return ANSWER_NOT_IN_CHAPTER
 
-    cleaned = _clean_chunk_for_student(best_text)
-    parts = [
-        p for p in re.split(r"(?<=[.?!])\s+", cleaned)
-        if len(p.split()) >= 6 and not _CHUNK_NOISE_SENTENCE_RE.search(p)
-    ]
+    cleaned = _clean_chunk_for_student(_fallback_lines(best_text))
+    parts = [p for p in re.split(r"(?<=[.?!])\s+", cleaned) if _fallback_sentence_ok(p)]
     snippet = " ".join(parts[:3]).strip()
     if not snippet:
         return ANSWER_NOT_IN_CHAPTER
     return f"Here's what your textbook says: {snippet}"
+
+
+def _busy_with_book(query: str, docs: list) -> str:
+    """The AI is busy or failed: say so first, then the book's own words if they really match."""
+    book = _best_chunk_fallback(query, docs, min_score=2) if docs else ""
+    prefix = "Here's what your textbook says: "
+    if not book or book == ANSWER_NOT_IN_CHAPTER or not book.startswith(prefix):
+        return CHAT_LLM_BUSY
+    return (
+        "I'm a little slow right now, so here is what your textbook says for now:\n\n"
+        f"> {book[len(prefix):]}\n\n"
+        "Ask me again in a moment for a full explanation."
+    )
 
 
 _THAT_FIGURE_RE = re.compile(
@@ -2683,12 +2729,15 @@ async def chapter_aware_qa_stream(
                 voice_metadata_out["llm_failed"] = True
             fb = VOICE_RETRY_LINE if voice_mode else CHAT_LLM_BUSY
             # The model is busy / failed, but we already found the textbook passage: give the
-            # student the book's own words instead of only "try again".
-            book = _best_chunk_fallback(effective_query, docs) if docs and not skip_retrieval else ""
-            if book and book != ANSWER_NOT_IN_CHAPTER:
-                fb = book + (
-                    " I'm a little slow right now, so ask again in a moment for a fuller explanation."
-                )
+            # student the book's own words (when they match the question) instead of only "try again".
+            if docs and not skip_retrieval and not voice_mode:
+                fb = _busy_with_book(effective_query, docs)
+            elif docs and not skip_retrieval:
+                book = _best_chunk_fallback(effective_query, docs)
+                if book and book != ANSWER_NOT_IN_CHAPTER:
+                    fb = book + (
+                        " I'm a little slow right now, so ask again in a moment for a fuller explanation."
+                    )
             if fb.strip():
                 answer_text = fb
                 yield fb
@@ -2999,12 +3048,10 @@ async def chapter_aware_qa_stream(
             voice_metadata_out["llm_failed"] = True
         if not voice_mode and docs:
             # Every provider failed, but the textbook passage is already in hand: show it.
-            book = _best_chunk_fallback(effective_query, docs)
-            if book and book != ANSWER_NOT_IN_CHAPTER:
-                if emit_related_images:
-                    await emit_related_images(requested_figs or [])
-                yield book + " I'm a little slow right now, so ask again in a moment for a fuller explanation."
-                return
+            if emit_related_images:
+                await emit_related_images(requested_figs or [])
+            yield _busy_with_book(effective_query, docs)
+            return
         if voice_mode:
             # A raw textbook chunk read aloud is worse than asking again.
             if emit_related_images:

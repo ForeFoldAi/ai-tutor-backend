@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 from difflib import SequenceMatcher
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 LESSON_VERSION = 6
 _CACHE_PREFIX = "_topic_lessons"
 _MAX_TOPIC_CHARS = 16000
+# Groq on_demand caps input at 7,000 tokens per minute per key; a bigger request gets HTTP 413
+# on every key. Math and science text runs ~3 characters per token, so the plan prompt
+# (instructions + topic text) is kept under this estimate. Env override for paid tiers.
+_PLAN_INPUT_TOKENS = int(os.environ.get("LLM_TOPIC_LESSON_INPUT_TOKENS", "6500"))
+_CHARS_PER_TOKEN = 2.8
 _mem: dict[str, dict] = {}
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -1306,6 +1312,19 @@ def add_scenes(plan: dict, class_level: str, subject_name: str, complete) -> tup
     return {**plan, "steps": steps}, notes
 
 
+def fit_plan_source(source: str, prompt_overhead: str, budget_tokens: int = 0) -> str:
+    """Topic text cut (at a sentence end) so instructions + text stay under the input budget."""
+    budget = budget_tokens or _PLAN_INPUT_TOKENS
+    room = int((budget - len(prompt_overhead) / _CHARS_PER_TOKEN) * _CHARS_PER_TOKEN)
+    if len(source) <= room:
+        return source
+    if room <= 0:
+        return ""
+    cut = source[:room]
+    end = max(cut.rfind(m) for m in (". ", ".\n", "? ", "?\n", "! "))
+    return cut[: end + 1] if end > room * 0.7 else cut
+
+
 def plan_topic(
     source: str,
     *,
@@ -1357,23 +1376,35 @@ def plan_topic(
             if ok:
                 _save(key, {"plan": plan, "warnings": warnings, "topic": topic_title, "polished": True})
             return plan, warnings
-        user = (
+        system = _SYSTEM.format(level=_level(class_level))
+        head = (
             f"SUBJECT: {subject_name}\nCLASS: {class_level}\nCHAPTER: {chapter_name}\n"
-            f"TOPIC: {topic_title}\n\nTOPIC TEXT:\n{source}"
+            f"TOPIC: {topic_title}\n\nTOPIC TEXT:\n"
         )
+        # Long topics are cut to fit the provider's input limit (else HTTP 413 on every key).
+        # Grounding checks below still use the full text.
+        prompt_source = fit_plan_source(source, system + head)
+        if len(prompt_source) < len(source):
+            logger.info(
+                "[LESSON] %r topic text cut %d -> %d chars to fit the input limit",
+                topic_title, len(source), len(prompt_source),
+            )
+        user = head + prompt_source
         plan, warnings = None, []
         for attempt in range(2):
             raw = complete(
                 [
                     # No picture guide here: it made long topics exceed Groq's per-request limit
                     # (HTTP 413). add_scenes adds the pictures in its own smaller call.
-                    {"role": "system", "content": _SYSTEM.format(level=_level(class_level))},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
                 # Own route: the primary provider (LLM_TOPIC_LESSON_PROVIDER overrides). The shared
                 # "lesson" feature defaults to the secondary provider, which may have no credit.
                 feature="topic_lesson",
-                max_tokens=6000,
+                # Long topics write ~15k-char plans; 6000 cut them off mid-JSON (unreadable).
+                # Groq's per-request limit counts input only, so a bigger reply cap is safe.
+                max_tokens=8000,
                 temperature=0.2,
             )
             plan, warnings = validate_plan(_parse_json(raw), source, figure_keys, class_level=class_level)

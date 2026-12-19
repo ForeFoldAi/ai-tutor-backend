@@ -87,6 +87,10 @@ exports/
 tmp/
 celerybeat-schedule
 celerybeat-schedule-*
+celerybeat-schedule.db
 over-all-test/*.pdf
+
+# Local run outputs: problem log, eval dumps, one-off figure repair backups
+data/
 
 .env.worker
