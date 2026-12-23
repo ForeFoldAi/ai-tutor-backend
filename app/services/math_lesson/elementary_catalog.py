@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from app.services.math_lesson.textbook_catalog import _quadrilateral_morph_spec, _viz
+from app.services.math_lesson.textbook_catalog import NUMBER_POWER_PATTERN, _quadrilateral_morph_spec, _viz
 
 # Locked 2D/3D shape lab — one named shape, never a morphing n-gon.
 _SHAPE_LAB_GUIDES: dict[str, list[str]] = {
@@ -231,6 +231,7 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
     (
         re.compile(
             r"(?is)^(?!.*(?:matchsticks?|perfect\s+square|square\s+root|\bsquared\b))"
+            r"(?!.*(?:" + NUMBER_POWER_PATTERN + r"))"
             r"(?!.*\b(?:rectangle|rhombus|parallelogram)\b)"
             r".*\bsquares?\b"
         ),
@@ -599,12 +600,36 @@ ELEMENTARY_TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str
         "SOH CAH TOA helps remember the ratios.",
     ),
     (
+        # "square of 15", "is 64 a square number?", "cube root of 343": same division ladder, but
+        # titled for squares and cubes. Under the HCF/LCM rule the dock read "Prime Factors, HCF
+        # and LCM … for a perfect cube" over a square-number problem (live voice test 2026-12-21).
+        re.compile(
+            r"(?is)^(?!.*\b(?:hcf|lcm|g\.?c\.?d|highest\s*common|lowest\s*common|least\s*common)\b)"
+            r".*(?:\bperfect\s*(?:cubes?|squares?)\b|\b(?:square|cube)\s*roots?\b|"
+            + NUMBER_POWER_PATTERN
+            + r"|\b\d+\s+(?:a|an)\s+(?:perfect\s+)?(?:square|cube)\b)"
+        ),
+        lambda: _viz(
+            "factor-tree",
+            "Squares and Cubes — Prime Factors",
+            "Split the number into primes: pairs make a perfect square, groups of three a perfect cube.",
+            sliders=[
+                {"id": "x", "label": "Number A", "min": 2, "max": 20000, "step": 1, "default": 64},
+                {"id": "y", "label": "Number B", "min": 2, "max": 20000, "step": 1, "default": 18},
+            ],
+            buttons=[{"id": "animate", "label": "▶ Show steps", "action": "animate"}],
+        ),
+        "Squares and Cubes",
+        "A perfect square pairs up every prime factor; a perfect cube groups them in threes.",
+        "Square: a number times itself. Cube: a number times itself three times.",
+    ),
+    (
         re.compile(
             r"\b(perfect\s*(?:cube|square)|smallest\s+number\s+by\s+which|"
             r"multipl(?:y|ied)\s+to\s+(?:obtain|get|make)|"
             r"hcf|lcm|g\.?c\.?d\.?|highest\s*common|lowest\s*common|least\s*common|"
             r"factor\s*tree|prime\s*factors?|prime\s*factori[sz]ation|common\s*factor|"
-            r"(?:square|cube)\s*roots?\s+of\s+\d+)\b",
+            r"(?:square|cube)\s*roots?\s+of\s+\d+)\b|" + NUMBER_POWER_PATTERN,
             re.I,
         ),
         lambda: _viz(

@@ -1,6 +1,6 @@
 """Interactive resolver for lesson steps (science lab + math visual)."""
 
-from app.services.topic_lesson_interactive import resolve_lesson_interactive
+from app.services.topic_lesson_interactive import drop_unmatched_interactives, resolve_lesson_interactive
 
 
 def test_rejects_empty_or_unknown_kind():
@@ -26,7 +26,7 @@ def test_science_returns_experiment_panel():
     assert isinstance(out["science_experiment"], dict)
 
 
-def test_math_returns_visual_or_fallback():
+def test_math_returns_matching_visual():
     out = resolve_lesson_interactive(
         kind="math_lesson",
         query="fractions on a number line",
@@ -105,3 +105,37 @@ def test_science_states_of_matter_returns_real_lab():
     exp = (out["science_experiment"] or {}).get("experiment") or {}
     assert exp.get("experimentType") == "states-of-matter-lab"
     assert exp.get("experimentType") != "concept-explorer"
+
+
+def test_math_step_without_a_matching_visual_gets_none():
+    """Class 8 Number Play opened a line-graph explorer on every step about consecutive numbers."""
+    for query in (
+        "sum of consecutive numbers signs",
+        "divisibility rules always sometimes never",
+        "algebraic expression always even — Breaking Even: Algebraic Expressions",
+    ):
+        out = resolve_lesson_interactive(
+            kind="math_lesson",
+            query=query,
+            class_level="CLASS_8",
+            subject_name="Mathematics - I",
+            topic_key="numberplay",
+        )
+        assert out["math_lesson"] is None, query
+
+
+def test_lesson_drops_only_the_panels_that_match_nothing():
+    """The step text says "use the math visual on your screen", so an unmatched one must go."""
+    plan = {
+        "hook": "h",
+        "steps": [
+            {"title": "Consecutive numbers", "interactive": {"kind": "math_lesson", "query": "sum of consecutive numbers signs"}},
+            {"title": "Building a Rhombus", "interactive": {"kind": "math_lesson", "query": "rhombus equal sides"}},
+            {"title": "Chalk", "interactive": {"kind": "science_experiment", "query": "chalk sugar particles"}},
+            {"title": "No panel"},
+        ],
+    }
+    out = drop_unmatched_interactives(plan, "Is This a Multiple Of?", "CLASS_8", "Mathematics - I")
+    assert ["interactive" in st for st in out["steps"]] == [False, True, False, False]
+    assert out["hook"] == "h"
+    assert "interactive" in plan["steps"][0]  # the saved plan is not changed

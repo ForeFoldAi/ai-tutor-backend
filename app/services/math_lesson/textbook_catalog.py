@@ -13,6 +13,15 @@ from typing import Any, Callable
 
 from app.services.math_lesson.math_tokens import class_level_to_default_palette, default_colors
 
+# "square of 15", "cube numbers": the number idea, not the shape ("12 squared" already has its own panel). These must not
+# open the Square shape lab or the 3D cube explorer (live voice test 2026-12-21).
+NUMBER_POWER_PATTERN = (
+    r"\b(?:squares?|cubes?)\s+of\s+(?:\d|(?:a|any|the)\s+(?:whole\s+|natural\s+|odd\s+|even\s+)?numbers?\b|"
+    r"(?:whole|natural|odd|even)\s+numbers?\b|numbers\b)|"
+    r"\b(?:square|cube)\s+numbers?\b|\b(?:squaring|cubing)\b"
+)
+NUMBER_POWER_RE = re.compile(NUMBER_POWER_PATTERN, re.I)
+
 
 def _cube_scene() -> dict[str, Any]:
     return {
@@ -933,7 +942,10 @@ _TOPIC_RULES: list[tuple[re.Pattern[str], Callable[[], dict], str, str, str]] = 
         "Box length = sheet length − 2×cut; volume = l × w × h.",
     ),
     (
-        re.compile(r"(?<!perfect\s)\bcubes?\b(?!\s*roots?)|cuboids?|3d.*side|surface\s*area.*volume", re.I),
+        re.compile(
+            r"(?is)^(?!.*(?:" + NUMBER_POWER_PATTERN + r"))"
+            r".*(?:(?<!perfect\s)\bcubes?\b(?!\s*roots?)|cuboids?|3d.*side|surface\s*area.*volume)"
+        ),
         _mensuration_cube_spec,
         "Cube — Surface Area & Volume",
         "Rotate a cube and change its side length.",

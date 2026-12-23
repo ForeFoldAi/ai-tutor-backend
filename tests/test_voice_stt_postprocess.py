@@ -56,3 +56,8 @@ def test_real_speech_accepted():
     assert is_meaningful_voice_transcript("yes")
     assert is_meaningful_voice_transcript("hi")
     assert not is_meaningful_voice_transcript("you")
+    assert is_meaningful_voice_transcript("You.", answering=True)
+    for word in ("Red.", "Ice", "sun", "Cow."):
+        assert is_meaningful_voice_transcript(word), word
+    for noise in ("Um.", "uh", "Oh.", "Mm", "the", "K."):
+        assert not is_meaningful_voice_transcript(noise), noise

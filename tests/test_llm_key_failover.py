@@ -81,3 +81,59 @@ def test_groq_key_free_within_a_moment_beats_mistral(llm):
         key_pool.cool(GROQ, k, 0.5 if k == "g3" else 30.0)
     targets = [t["key"] for t in c._targets("assistant")]
     assert targets[0] == "g3" and targets[1] == "m1"
+
+
+# --- complete_sync (lesson plans): a daily-quota 429 must not put a student on hold ----------
+
+
+@pytest.fixture
+def sync_llm(llm, monkeypatch):
+    seen, _, _ = llm
+    retry_after: dict[str, str] = {}
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers["authorization"].removeprefix("Bearer ")
+        seen.append(auth)
+        if auth in retry_after:
+            return httpx.Response(429, headers={"Retry-After": retry_after[auth]}, json={})
+        return httpx.Response(200, json={"choices": [{"message": {"content": f"from {auth}"}}]})
+
+    monkeypatch.setattr(c, "_sync_client", httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(c, "_next_start_at", {})
+    monkeypatch.setattr(c.time, "sleep", sleeps.append)
+
+    def ask() -> str:
+        return c.complete_sync([{"role": "user", "content": "x"}], feature="topic_lesson")
+
+    return seen, retry_after, sleeps, ask
+
+
+def test_sync_gives_up_at_once_when_every_key_is_out_of_daily_quota(sync_llm):
+    seen, retry_after, sleeps, ask = sync_llm
+    retry_after.update({k: "1745" for k in KEYS})
+    with pytest.raises(httpx.HTTPStatusError):
+        ask()
+    assert sorted(seen) == KEYS  # each key tried once
+    assert sum(sleeps) == 0
+    # The next call is not made to wait out the quota either.
+    retry_after.clear()
+    assert ask().startswith("from g")
+    assert max(sleeps, default=0) <= c._SYNC_MAX_WAIT_SEC
+
+
+def test_sync_tries_the_last_key_too(sync_llm):
+    _, retry_after, sleeps, ask = sync_llm
+    retry_after.update({k: "1745" for k in KEYS[:4]})
+    assert ask() == "from g5"
+    assert sum(sleeps) == 0
+
+
+def test_sync_still_waits_out_a_short_limit(sync_llm):
+    _, retry_after, sleeps, ask = sync_llm
+    retry_after.update({k: "1745" for k in KEYS})
+    retry_after["g3"] = "4"
+    with pytest.raises(httpx.HTTPStatusError):
+        ask()
+    assert any(3 < s <= 4 for s in sleeps)  # the soonest key sets the wait, not 1745 s
+    assert max(sleeps) <= c._SYNC_MAX_WAIT_SEC

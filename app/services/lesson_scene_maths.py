@@ -181,15 +181,16 @@ def _fraction_op(p: dict, c: SceneCtx) -> dict:
         steps.append(f"{a}/{b} + {cc}/{d} = {res.numerator}/{res.denominator}." if res.denominator != 1 else f"{a}/{b} + {cc}/{d} = {res.numerator}.")
     else:
         if y > x:
-            raise SceneError("take away a smaller fraction")
+            raise SceneError("cannot take away a bigger fraction")
         res = x - y
         steps.append(f"Take away: {a2} − {c2} = {a2 - c2}. So {a2 - c2}/{lcm}.")
         steps.append(f"{a}/{b} − {cc}/{d} = {res.numerator}/{res.denominator}." if res.denominator != 1 else f"{a}/{b} − {cc}/{d} = {res.numerator}.")
     if (op == "add" and res and res > 2) or x > 2 or y > 2:
-        raise SceneError("keep fractions at most 2 wholes")
+        raise SceneError("fractions must stay at most 2 wholes")
     return _out({"a": a, "b": b, "c": cc, "d": d, "op": op},
                 {"a": a, "b": b, "c": cc, "d": d, "op": op, "lcm": lcm, "a2": a2, "c2": c2,
-                 "result": f"{res.numerator}/{res.denominator}" if res is not None else ""}, steps, [],
+                 "result": f"{res.numerator}/{res.denominator}" if res is not None else ""}, steps,
+                [_slider("a", f"First: parts of {b}", 0, max(a, b), a), _slider("c", f"Second: parts of {d}", 0, max(cc, d), cc)],
                 [_claim("equivalent fractions are equal", F(a2, lcm) == x and F(c2, lcm) == y),
                  _claim("result is exact", res is None or res == (x + y if op == "add" else x - y))])
 
@@ -210,16 +211,18 @@ def _ratio_bar(p: dict, c: SceneCtx) -> dict:
     steps = [f"The ratio is {a} : {b}.", f"Make {a + b} equal parts: {a} for the first, {b} for the second."]
     vals = {"a": a, "b": b, "parts": a + b}
     claims = [_claim("parts add up", a + b == vals["parts"])]
+    sl = [_slider("a", "First", 1, 12, a), _slider("b", "Second", 1, 12, b)]
     if total is not None:
         t = _int(p, "total", 1, 100000)
         if t % (a + b):
             raise SceneError("total must share into whole parts")
         one = t // (a + b)
+        sl = [_slider("total", "Total", a + b, (a + b) * max(20, one), t, a + b)] if one <= 100 else []
         steps += [f"The total is {t}. One part = {t} ÷ {a + b} = {one}.",
                   f"First: {a} × {one} = {a * one}. Second: {b} × {one} = {b * one}."]
         vals.update({"total": t, "one": one, "first": a * one, "second": b * one})
         claims.append(_claim("shares add to total", a * one + b * one == t))
-    return _out({k: v for k, v in {"a": a, "b": b, "total": total}.items() if v is not None}, vals, steps, [], claims)
+    return _out({k: v for k, v in {"a": a, "b": b, "total": total}.items() if v is not None}, vals, steps, sl, claims)
 
 
 # --- Algebra and graphs -----------------------------------------------------------
@@ -241,9 +244,13 @@ def _balance_equation(p: dict, c: SceneCtx) -> dict:
     if a != 1:
         steps.append(f"Divide both sides by {fmt(a)}: {var} = {fmt(cc - b)} ÷ {fmt(a)}.")
     steps.append(f"So {var} = {fmt(x) if x.denominator == 1 else f'{x.numerator}/{x.denominator}'}.")
+    # Move the total so the answer is always a whole number.
+    sl = []
+    if a > 0 and all(v.denominator == 1 for v in (a, b, x)) and 0 <= x <= 12:
+        sl = [_slider("c", "Right side", int(b), int(b + 12 * a), int(cc), int(a))]
     steps.append(f"Check: {fmt(a)} × {fmt(x)} {'+' if b >= 0 else '−'} {fmt(abs(b))} = {fmt(a * x + b)}. It balances.")
     return _out({"a": fmt(a), "b": fmt(b), "c": fmt(cc), "var": var},
-                {"a": fmt(a), "b": fmt(b), "c": fmt(cc), "var": var, "x": fmt(x), "eq": eq}, steps, [],
+                {"a": fmt(a), "b": fmt(b), "c": fmt(cc), "var": var, "x": fmt(x), "eq": eq}, steps, sl,
                 [_claim("answer satisfies the equation", a * x + b == cc)])
 
 

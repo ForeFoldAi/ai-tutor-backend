@@ -1028,6 +1028,10 @@ async def chapter_aware_qa(
     )
     if gap_early:
         return gap_early, [], None, None
+    if not coverage_guidance and docs:
+        from app.services.chapter_scope import in_context_guidance
+
+        coverage_guidance = in_context_guidance(query, docs, spoken=False)
     if not skip_retrieval and not prefer_image_over_rag and _query_changed(
         effective_query, query, retrieval_query
     ):
@@ -2020,6 +2024,10 @@ async def chapter_aware_qa_stream(
             await emit_related_images([])
         yield gap_early
         return
+    if not coverage_guidance and docs:
+        from app.services.chapter_scope import in_context_guidance
+
+        coverage_guidance = in_context_guidance(query, docs, spoken=voice_mode)
     if not skip_retrieval and not prefer_image_over_rag and _query_changed(
         effective_query, query, retrieval_query
     ):

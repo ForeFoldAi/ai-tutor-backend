@@ -501,6 +501,35 @@ def build_statement_guidance(chapter_label: str, *, spoken: bool = False) -> str
     )
 
 
+def in_context_guidance(query: str, docs: list, *, spoken: bool = False) -> str:
+    """One retrieved passage names every key word of the question: say so, or the model may still
+    open with "This isn't in your chapter" — it did for "the history of square numbers" while the
+    passage on varga and Baudhayana sat mid-page with no heading (live voice test 2026-12-21)."""
+    terms = {t for t in content_substantive_terms(query) if t not in _GENERIC_QUESTION_WORDS}
+    if len(terms) < 2 or not docs or _docs_with_all_terms(terms, docs) < 1:
+        return ""
+    words = ", ".join(sorted(terms))
+    where = ""
+    texts = [getattr(d, "page_content", "") or "" for d in docs[:10]]
+    # The rarest key word ("history" among "square", "numbers") is where the answer is.
+    rare = min(sorted(terms), key=lambda t: sum(len(_term_pattern(t).findall(x.lower())) for x in texts))
+    for text in texts:
+        if _term_hits_in_text(terms, text) == len(terms):
+            # Point at the passage itself: told only "a passage mentions history", the model still
+            # answered from the first page instead of the textbook's own history section.
+            m = _term_pattern(rare).search(text.lower())
+            idx = m.start() if m else 0
+            snippet = " ".join(text[max(0, idx - 20): idx + 160].split())
+            where = f' (around: "…{snippet}…")' if snippet else ""
+            break
+    return (
+        f"CHAPTER CONTEXT COVERS THIS: a passage below mentions {words}{where}. Answer from that "
+        "passage and the text right after it (it may run on without a heading). Use its facts, names "
+        "and dates. Do not say this isn't in the chapter."
+        + (" Keep it to a few short spoken sentences." if spoken else "")
+    )
+
+
 def build_bridge_guidance(
     topic_label: str, chapter_label: str, *, spoken: bool = False
 ) -> str:

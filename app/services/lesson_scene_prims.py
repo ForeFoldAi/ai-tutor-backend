@@ -11,6 +11,7 @@ them in maths coordinates (y up), revealing step by step. Primitives:
   angle at from to   angle mark (+ label)   right at from  right-angle mark
   poly pts           filled polygon         path pts       polyline (arrow optional)
   label at text      arrow a b              grid x0 x1 y0 y1  axes with ticks
+  cells cols rows on      many squares of one grid, numbered 1.. from the top left (numbers: show them)
   protractor c r     orbit c r n period     flow pts n speed   slide a dist dur
 Common options: color, fill, dash, w (stroke px), label, fs (font px), until (hide from that step).
 """

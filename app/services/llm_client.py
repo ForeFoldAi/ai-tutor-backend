@@ -193,6 +193,9 @@ def _retry_wait_sec(resp: httpx.Response, attempt: int) -> float:
 
 # A parked key is tried last; never make a student wait out a long Retry-After for it.
 _MAX_PACE_WAIT_SEC = float(os.environ.get("LLM_MAX_PACE_WAIT_SEC", "3"))
+# complete_sync waits out a per-minute limit, but not a daily one: Groq then answers with a
+# Retry-After of up to 30 minutes, and a student opening a lesson sat in silence for all of it.
+_SYNC_MAX_WAIT_SEC = float(os.environ.get("LLM_SYNC_MAX_WAIT_SEC", "20"))
 # A primary key free again within this many seconds is still tried before the secondary provider.
 _PRIMARY_WAIT_SEC = min(_MAX_PACE_WAIT_SEC, float(os.environ.get("LLM_PRIMARY_WAIT_SEC", "2")))
 # One key rejected (revoked, no access, request over its token limit): try the next key.
@@ -397,7 +400,7 @@ async def _pace_async(provider: str = "") -> None:
 def _pace_sync(provider: str = "") -> None:
     delay = _reserve_start(provider)
     if delay > 0:
-        time.sleep(delay)
+        time.sleep(min(delay, _SYNC_MAX_WAIT_SEC))
 
 
 @contextlib.contextmanager
@@ -690,6 +693,12 @@ async def stream(
             _async_slot(feature).release()
 
 
+def seconds_until_available(feature: str) -> float:
+    """Seconds until some key for ``feature`` may be used again (0 = now)."""
+    base = llm_base_url_for(feature)
+    return min((key_pool.seconds_until_ready(base, k) for k in llm_key_pool_for(feature)), default=0.0)
+
+
 def complete_sync(
     messages: list[dict[str, Any]],
     *,
@@ -708,8 +717,10 @@ def complete_sync(
         body["max_tokens"],
     )
 
-    attempts = _max_attempts(feature)
     pool = llm_key_pool_for(feature)
+    attempts = _max_attempts(feature)
+    if attempts > 1:
+        attempts = max(attempts, len(pool) + 1)  # every key gets a try
     for attempt in range(attempts):
         key = key_pool.ordered(llm_base_url_for(feature), pool)[0] if pool else llm_api_key_for(feature)
         with _sync_gate:
@@ -734,6 +745,11 @@ def complete_sync(
         if other_ready:
             wait = 0.0  # another key is free: switch immediately, no pacing cooldown
         else:
+            # The key that frees up first decides the wait, not the one that failed last.
+            wait = min([wait, *(key_pool.seconds_until_ready(llm_base_url_for(feature), k) for k in pool)])
+            if wait > _SYNC_MAX_WAIT_SEC:
+                logger.warning("LLM sync feature=%s: every key is limited for %.0fs, giving up", feature, wait)
+                resp.raise_for_status()
             _cool_down(wait, llm_base_url_for(feature))
         if attempt + 1 >= attempts:
             resp.raise_for_status()

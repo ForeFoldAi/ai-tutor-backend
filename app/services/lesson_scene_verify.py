@@ -287,7 +287,20 @@ def arith_issues(text: str) -> list[ArithIssue]:
         right = right_txt[:k]
         # a sentence-ending full stop is not a decimal point
         right = re.sub(r"\.\s*$", "", right)
-        left = left.lstrip(". ")
+        # A full stop ends the sum: "2-5 = -2. -2 is ..." is not "-2. -2".
+        if (end := re.search(r"\.\s", right)):
+            right = right[:end.start()]
+            k = end.start()
+        left = re.split(r"\.\s", left)[-1].lstrip(". ")
+        if right_txt[k:k + 1] in set("⁻⁰¹⁴⁵⁶⁷⁸⁹ⁿ"):
+            continue  # "= 4.56 × 10⁻⁵": the power is not read here
+        if _is_bare(left):
+            before = left_txt[:len(left_txt) - len(left)].rstrip()
+            share = re.search(r"(?<![\w./])(\d+(?:\.\d+)?(?:/\d+)?)\s*(%|percent|per cent)?\s*(?:of|of the)$", before, re.I)
+            if share and (share.group(2) or "/" in share.group(1)):  # "25% of 120 = 30", "1/2 of 24 = 12"
+                left = f"({share.group(1)}){'/100' if share.group(2) else ''}×{left.strip()}"
+            elif re.search(r"\bof(?: the)?$", before, re.I):
+                continue  # "the square of 5 = 25": not "5 = 25"
         if not re.search(r"\d", left) or not re.search(r"\d", right):
             continue
         if j > 0 and (left_txt[j - 1].isalpha() or left_txt[j - 1] in "_^") and left_txt[j:j + 1] != " ":
@@ -304,9 +317,23 @@ def arith_issues(text: str) -> list[ArithIssue]:
             continue  # "3.5 km = 3.5 × 1000 m": a unit change, not a sum
         if not (_has_op(left) or _has_op(right)):
             continue
+        if re.fullmatch(r"\(\s*[\d.]+\s*\)", ls) and left_txt[:j].strip():
+            continue  # "450 + 6% tax (27) = 477": the bracket is a note, not the whole left side
         lv, rv = _evals(left), _evals(right)
         if lv is None or rv is None:
             continue
+        if re.match(r"\s*(?:%|percent|per cent)", right_txt[k:]) and not re.search(r"[×*]\s*100\b", left) and "%" not in left:
+            lv = [v * 100 for v in lv]  # "42/50 = 84%"
+        if i >= 2 and chunks[i - 1][0] == "≈" and any(abs(float(a) - float(b)) <= 0.1 * abs(float(a)) for a in lv for b in rv):
+            continue  # "≈ 1.1 × 10^2 = 100": already an estimate
+        # "3x2=9" in a list of squares: the typing slip is in the factor, not in the result.
+        slip = re.search(r"(?<![\d.×*/+\-−])(\d+)\s*×\s*(\d+)\s*$", left_txt)
+        if slip and re.search(r"square|²", text, re.I) and re.fullmatch(r"\s*\d+\s*", right):
+            a, b, c = int(slip[1]), int(slip[2]), int(right)
+            if a != b and c in (a * a, b * b):
+                g, good = (2, a) if c == a * a else (1, b)
+                issues.append(ArithIssue(" ".join(left.split()), slip[g], str(good), lpos + slip.start(g), lpos + slip.end(g), True))
+                continue
         stated_side = right if _is_bare(right) else (left if _is_bare(left) else None)
         ok = False
         for a, b in itertools.product(lv, rv):
@@ -317,9 +344,11 @@ def arith_issues(text: str) -> list[ArithIssue]:
                 tol = _tol(left)
                 ok |= abs(float(a) - float(b)) <= tol
             else:
-                ok |= abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(a)))
+                ok |= abs(float(a) - float(b)) <= (0.05 if rel == "≈" else 1e-6) * max(1.0 if rel == "=" else 0.0, abs(float(a)))
         if ok:
             continue
+        if re.search(r"recurring|repeating", text, re.I) and re.fullmatch(r"\s*0?\.\d+\s*", left) and re.fullmatch(r"\s*\d+/9+0*\s*", right):
+            continue  # "0.4 = 4/9" with the bar over the 4 lost
         if stated_side is right:
             tok = right.strip().lstrip("₹").rstrip("°").strip()
             off = right.find(tok)
@@ -548,7 +577,135 @@ def _formula_facts(p, v) -> list[Fact]:
 
 _INDIAN = "indian"
 
+def _text_numbers(t):
+    return {q for q in (_num(x) for x in _NUM_RE.findall(t)) if q is not None}
+
+
+def _solve_check(p, v, t):
+    """The equation must be taught (not only in the practice question), and any answer given must be the right one."""
+    from app.services.lesson_scene_solve import _squash
+
+    if _squash(str(p.get("equation"))) not in _squash(t):
+        return "the equation is only in the practice question"
+    said = re.findall(rf"(?<![\w/*)]){re.escape(v['var'])}\s*=\s*(-?\d+(?:\.\d+)?(?:/\d+)?)(?!\s*[\w(+*/×÷.-]*[\d(])", t)
+    if said and not any(same(x, v["x"]) for x in said):
+        return f"the step says {v['var']} = {said[-1]}, the picture finds {v['x']}"
+    return ""
+
+
+_DOWN = ["discount", "loss", "lost", "decrease", "less", "off", "reduc", "fall", "fell", "drop", "depreciat", "lower"]
+_UP = ["profit", "gain", "increase", "tax", "gst", "vat", "more", "rise", "rose", "raise", "interest", "grow", "grew", "hike", "above"]
+
+
+def _percent_check(p, v, t):
+    """Which amount is the start and which the end cannot be read from the numbers alone, so the
+    step itself must reach the picture's result."""
+    if not any(same(str(q), v["result"]) or abs(float(q) - float(v["result"])) < 0.006 for q in _text_numbers(t)):
+        return f"the step never reaches {v['result']}"
+    return ""
+
+
+def _in_text(*keys):
+    """These inputs must be numbers the step teaches."""
+    def f(p, v, t):
+        have = _text_numbers(t)
+        for k in keys:
+            for x in p[k] if isinstance(p[k], list) else [p[k]]:
+                if F(str(x)) not in have:
+                    return f"{k} {x} is not in what the step teaches"
+        return ""
+    return f
+
+
+def _between_check(p, v, t):
+    """The step must ask about this number: its neighbouring squares, or its root."""
+    have, n = _text_numbers(t), p["number"]
+    if F(n) not in have:
+        return f"number {n} is not in what the step teaches"
+    if have & {F(v["low"]), F(v["high"])} or re.search(rf"√\s*{n}\b|square root of {n}\b", t):
+        return ""
+    return f"the step does not ask between which squares {n} lies"
+
+
+def _tiles_check(p, v, t):
+    have = _text_numbers(t)
+    return "" if F(p["side"]) in have or F(v["square"]) in have else "the square is not in what the step teaches"
+
+
+def _repeat_check(p, v, t):
+    """The step must reach the picture's result, so rate, direction and number of times all agree."""
+    why = _in_text("start", "rate")(p, v, t)
+    if why:
+        return why
+    ok = any(same(str(q), v["result"]) or abs(float(q) - float(v["result"])) < 0.006 for q in _text_numbers(t))
+    return "" if ok else f"the step never reaches {v['result']}"
+
+
+def _mean_check(p, v, t):
+    why = _in_text("values")(p, v, t)
+    if why:
+        return why
+    ok = any(same(str(q), v["mean"]) or abs(float(q) - float(v["mean"])) < 0.006 for q in _text_numbers(t))
+    return "" if ok else f"the step never says the mean is {v['mean']}"
+
+
+def _diagonal_check(p, v, t):
+    """Lengths the step gives must be used; a step about the idea alone may use any."""
+    lengths = {q for q in (_num(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*(?:cm|mm|m)\b", t)) if q is not None}
+    if lengths and not {F(str(p["d1"])), F(str(p["d2"]))} <= lengths:
+        return "the diagonals are not the lengths in the step"
+    return ""
+
+
+def _factor_check(p, v, t):
+    from app.services.lesson_scene_solve import lists_factors
+
+    return "" if "prime" in t or lists_factors(t, p["number"], v["factors"]) else "the step never names 'prime'"
+
+
+def _round_check(p, v, t):
+    have = _text_numbers(t)
+    if F(v["rounded"]) not in have:
+        return f"the step never says {v['rounded']}"
+    from app.services.lesson_scene_solve import implied_number
+
+    if F(p["number"]) in have or p["number"] == implied_number(t, p["to"]):
+        return ""
+    return "the number is only in the practice question"
+
+
+def _standard_check(p, v, t):
+    ok = F(v["full"]) in _text_numbers(t) or v["form"].replace(" ", "") in t.replace(" ", "")
+    return "" if ok else "the number is only in the practice question"
+
+
+def _recurring_check(p, v, t):
+    return "" if f"{p['whole']}.{p['fixed']}{p['repeat']}" in t else "the decimal is only in the practice question"
+
+
 SPECS: dict[str, Spec] = {
+    # ideas to explore (lesson_scene_explore)
+    "toggle_lockers": Spec(WORDS(["locker"], ["toggl", "every 2nd", "every second", "open"]), check=_in_text("count")),
+    "factor_pairs": Spec(WORDS(["factor"]), check=_in_text("number")),
+    "square_tiles": Spec(WORDS(["square"], ["odd number", "tile", "unit square", "small square", "square number", "perfect square", "square root", "itself", "√"]), check=_tiles_check),
+    "last_digit": Spec(WORDS(["digit", "ends in", "end in"], ["square", "cube", "²", "³"]), check=_in_text("number")),
+    "square_between": Spec(WORDS(["square"], ["between", "perfect square", "square root", "√", "estimate", "whole number"]), check=_between_check),
+    "repeated_percent": Spec(WORDS(["%", "percent", "per cent"]), check=_repeat_check),
+    "mean_level": Spec(WORDS(["mean", "average"]), check=_mean_check),
+    "diagonal_shapes": Spec(lambda p, v: [["diagonal"], [v["shape"]]], check=_diagonal_check),
+    "scale_shape": Spec(WORDS(["similar", "congruen", "enlarge", "scale"])),
+    "power_ladder": Spec(WORDS(["negative", "power 0", "exponent 0", "zero", "divide", "⁻", "^-"], ["power", "exponent"]), check=_in_text("base")),
+    # worked maths problems (lesson_scene_solve)
+    "solve_equation": Spec(check=_solve_check),
+    "percent_change": Spec(ALL(WORDS(["%", "percent", "per cent"]),
+                               BY("kind", {"of": [], "express": [], "increase": [_UP], "decrease": [_DOWN],
+                                           "before_increase": [_UP], "before_decrease": [_DOWN]})), check=_percent_check),
+    "round_number": Spec(ALL(WORDS(["round", "nearest", "closer", "closest", "estimat", "approximat"]),
+                             BY("to", {"10": [["ten", "10"]], "100": [["hundred", "100"]], "1000": [["thousand", "1000"]],
+                                       "10000": [["ten thousand", "10000"]], "100000": [["lakh", "hundred thousand", "100000"]]})), check=_round_check),
+    "standard_form": Spec(WORDS(["standard form", "scientific", "power", "exponent"]), check=_standard_check),
+    "recurring_decimal": Spec(WORDS(["recurring", "repeat", "period", "...", "…"]), check=_recurring_check),
+    "compare_numbers": Spec(WORDS(["compar", "bigger", "greater", "greatest", "larger", "smaller", "less", "more", "biggest", "largest", "smallest"])),
     # original 8 (also drawn on the client)
     "rect_area_grid": Spec(facts=[A("length", r"length"), A("length", NB("long")), A("width", r"width|breadth"), A("width", NB("wide")), R("area", r"area")]),
     "triangle_half_rect": Spec(WORDS(["triangle"]), [A("base", r"base"), A("height", r"height"), R("area", r"area of (?:the )?triangle|triangle'?s area")]),
@@ -601,7 +758,7 @@ SPECS: dict[str, Spec] = {
     "heights_distances": Spec(ALL(WORDS(["angle of elevation", "angle of depression", "elevation", "depression"])), [A("angle", r"angle of (?:elevation|depression)"), R("height", r"height", fix=False), R("distance", r"distance", fix=False), Fact("v", "distance", NB("away"), False)]),
     "section_point": Spec(P("kind")),
     "shadow_sim": Spec(WORDS(["shadow"]), [R("shadow", r"shadow", fix=False)]),
-    "factor_tree": Spec(WORDS(["prime"])),  # a factor tree shows prime factors, not the list of all factors
+    "factor_tree": Spec(check=_factor_check),  # a factor tree shows prime factors, not the list of all factors
     "hcf_lcm": Spec(WORDS(["hcf", "lcm", "highest common factor", "least common multiple", "lowest common multiple", "gcd"]),
                     [R("hcf", r"hcf|h\.c\.f|highest common factor|greatest common divisor|gcd"), R("lcm", r"lcm|l\.c\.m|least common multiple|lowest common multiple")]),
     "prime_sieve": Spec(WORDS(["prime"])),
@@ -928,16 +1085,17 @@ def verify_plan(plan: dict, class_level: str = "", complete=None) -> tuple[dict,
                     if fixes:
                         notes.append(f"step {i + 1}: corrected {fixes}")
                         step[key] = new
-                    unfixed += left
+                    unfixed += left + [x for x in [thinking_aloud(new)] if x]
             chk = step.get("check") or {}
             if chk.get("answer"):
                 new, fixes, left = fix_arith(chk["answer"])
                 if fixes:
                     notes.append(f"step {i + 1}: corrected the answer {fixes}")
                     chk["answer"] = new
-                unfixed += left
+                unfixed += left + [x for x in [thinking_aloud(new)] if x]
             if unfixed and complete is not None:
                 unfixed = _llm_fix(step, unfixed, complete, notes, i)
+            step.pop("unverified", None)  # from an earlier check of this step
             if unfixed:
                 step["unverified"] = unfixed[:4]
                 notes.append(f"step {i + 1}: arithmetic not fixed {unfixed[:3]}")
@@ -1006,14 +1164,24 @@ def verify_plan(plan: dict, class_level: str = "", complete=None) -> tuple[dict,
     return plan, notes
 
 
+# The writer thinking aloud ("Wait, let's re-read the text") must never reach a student.
+_THINKING_RE = re.compile(r"\b(?:no, )?wait[,.]|\blet['’]?s re-?(?:read|check)|\bcorrection:|\bhmm\b|\blet me re-?(?:read|check)|\btext says\b.*\?", re.I)
+
+
+def thinking_aloud(text: str) -> str:
+    m = _THINKING_RE.search(text or "")
+    return f"the line contains the writer's own thinking ({text[m.start():m.start() + 40]!r}); give only the final, correct wording" if m else ""
+
+
 def _llm_fix(step: dict, problems: list[str], complete, notes: list[str], i: int) -> list[str]:
     """Ask the model to rewrite only the wrong worked lines; keep it only if every check then passes."""
     import json
 
-    view = {k: step.get(k, "") for k in _FIELDS}
-    prompt = ("These tutor lines contain arithmetic that does not work out: " + "; ".join(problems[:4]) +
+    chk = step.get("check") or {}
+    view = {k: step.get(k, "") for k in _FIELDS} | {"question": chk.get("question", ""), "answer": chk.get("answer", "")}
+    prompt = ("These tutor lines have mistakes: " + "; ".join(problems[:4]) +
               ". Rewrite ONLY the wrong calculation(s) so every '=' is true. Keep every other word and number. "
-              'Return JSON {"explain":"...","example":"...","reteach":"..."}.\n' + json.dumps(view, ensure_ascii=False))
+              'Return JSON {"explain":"...","example":"...","reteach":"...","answer":"..."}. "answer" answers "question".\n' + json.dumps(view, ensure_ascii=False))
     try:
         raw = complete([{"role": "user", "content": prompt}], feature="topic_lesson", max_tokens=1200, temperature=0)
         data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
@@ -1023,14 +1191,18 @@ def _llm_fix(step: dict, problems: list[str], complete, notes: list[str], i: int
     new = {}
     for k in _FIELDS:
         txt = data.get(k) if isinstance(data.get(k), str) else step.get(k, "")
-        if step.get(k) and abs(len(txt.split()) - len(step[k].split())) > 12:
+        if step.get(k) and abs(len(txt.split()) - len(step[k].split())) > 12 and not thinking_aloud(step[k]):
             return problems
         new[k] = txt
-        left += [x.expr for x in arith_issues(txt)]
+        left += [x.expr for x in arith_issues(txt)] + [x for x in [thinking_aloud(txt)] if x]
+    ans = data.get("answer") if isinstance(data.get("answer"), str) and chk.get("answer") else chk.get("answer", "")
+    left += [x.expr for x in arith_issues(ans)] + [x for x in [thinking_aloud(ans)] if x]
     if left:
         return problems
     for k, txt in new.items():
         if step.get(k):
             step[k] = txt
+    if ans and ans.strip():
+        chk["answer"] = ans
     notes.append(f"step {i + 1}: rewrote wrong arithmetic {problems[:3]}")
     return []

@@ -209,3 +209,51 @@ def test_topicless_followups_do_not_pick_a_visual(q):
     from app.services.math_lesson.visual_catalog import match_query_topic_visualization
 
     assert match_query_topic_visualization(q, "CLASS_8") is None
+
+
+# Live voice test 2026-12-21: number squares/cubes opened the geometry Square lab / 3D cube explorer.
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What is the square of 15?",
+        "Is 64 a square number?",
+        "Tell me about the history of square numbers.",
+        "What is the cube of 7?",
+        "Wait, what is a cube number?",
+    ],
+)
+def test_number_squares_and_cubes_are_not_shapes(query: str) -> None:
+    assert _vtype(query, "CLASS_8") not in ("shape-lab", "mensuration-cube")
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("What is the area of a square of side 5 cm?", "shape-lab"),
+        ("properties of a square", "shape-lab"),
+        ("Find the volume of a cube of side 3 cm", "mensuration-cube"),
+    ],
+)
+def test_shape_squares_and_cubes_keep_their_labs(query: str, expected: str) -> None:
+    assert _vtype(query, "CLASS_8") == expected
+
+
+# Live voice test 2026-12-21: "Is 64 a square number?" opened a lab titled "Prime Factors, HCF and LCM".
+@pytest.mark.parametrize(
+    "query",
+    ["Is 64 a square number?", "What is the square of 15?", "Find the cube root of 343"],
+)
+def test_square_and_cube_number_labs_are_titled_for_squares(query: str) -> None:
+    from app.services.math_lesson.visual_catalog import match_query_topic_visualization
+
+    lesson = match_query_topic_visualization(query, "CLASS_8") or {}
+    lesson = lesson.get("lesson", lesson)
+    assert lesson.get("conceptName") == "Squares and Cubes"
+
+
+def test_hcf_lab_keeps_its_title() -> None:
+    from app.services.math_lesson.visual_catalog import match_query_topic_visualization
+
+    lesson = match_query_topic_visualization("Find the HCF of 12 and 18", "CLASS_8") or {}
+    lesson = lesson.get("lesson", lesson)
+    assert lesson.get("conceptName") == "Prime Factors, HCF and LCM"
