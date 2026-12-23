@@ -20,6 +20,22 @@ TEXT = (
 
 # template -> (class, params). One good request for every template.
 GOOD: dict[str, tuple[str, dict]] = {
+    "toggle_lockers": ("8", {"count": 100}),
+    "factor_pairs": ("8", {"number": 36}),
+    "square_tiles": ("8", {"side": 5}),
+    "last_digit": ("8", {"number": 37, "power": 2}),
+    "square_between": ("8", {"number": 42}),
+    "repeated_percent": ("8", {"start": 6250, "rate": 8, "times": 2, "kind": "grow", "period": "year"}),
+    "mean_level": ("8", {"values": [20, 11, 21, 25, 23]}),
+    "diagonal_shapes": ("8", {"d1": 8, "d2": 8, "angle": 90}),
+    "scale_shape": ("8", {"base": 4, "height": 3, "half_steps": 4}),
+    "power_ladder": ("8", {"base": 2, "power": -2}),
+    "solve_equation": ("8", {"equation": "7(x+7) = 4(3x+6)"}),
+    "percent_change": ("8", {"kind": "before_decrease", "amount": 380, "percent": 24, "unit": "₹"}),
+    "round_number": ("5", {"number": 2346, "to": 100}),
+    "standard_form": ("8", {"number": "149600000"}),
+    "recurring_decimal": ("8", {"whole": 0, "repeat": "4"}),
+    "compare_numbers": ("5", {"a": 9990, "b": 49014}),
     "bar_model": ("4", {"kind": "compare", "items": [{"label": "Ravi", "value": 9}, {"label": "Asha", "value": 7}],
                         "difference": "?"}),
     "bio_figure": ("8", {"kind": "plant_cell"}),

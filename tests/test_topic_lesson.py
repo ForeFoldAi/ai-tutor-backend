@@ -245,6 +245,7 @@ def test_lesson_context_is_injected_into_chat_prompt():
     from app.services.chat_service.prompts import _build_chat_messages, active_topic_lesson_block
 
     assert active_topic_lesson_block("  ") == ""
+    assert "End on a statement" in active_topic_lesson_block("TOPIC: X")
     msgs = _build_chat_messages(
         "what is a pole?",
         "Magnets have two poles.",
@@ -361,14 +362,19 @@ def test_point_covered_offline():
 async def test_grading_parses_model_output(monkeypatch):
     import app.services.llm_client as llm
 
-    replies = iter(['```json\n{"grade":"CORRECT"}\n```', '<think>hmm</think>{"covered":[2, "1", 9]}'])
+    replies = iter(['```json\n{"grade":"CORRECT"}\n```', '<think>hmm</think>{"covered":[2, "1", 9]}',
+        '{"attempt":false,"covered":[]}', '{"attempt":false,"covered":[1]}', '{"attempt":true,"covered":[]}'])
 
     async def fake(messages, **kw):
         return next(replies)
 
     monkeypatch.setattr(llm, "complete", fake)
     assert await tl.grade_check("Q?", "iron ore nearby", "iron ore") == "CORRECT"
-    assert await tl.grade_points("Q?", ["a b", "c d"], "x") == [0, 1]
+    assert await tl.grade_points("Q?", ["a b", "c d"], "x") == ([0, 1], False)
+    # A question or remark is not an attempt; a right point always counts.
+    assert await tl.grade_points("Q?", ["a b"], "can we say he?") == ([], True)
+    assert await tl.grade_points("Q?", ["a b"], "a b, right?") == ([0], False)
+    assert await tl.grade_points("Q?", ["a b"], "wrong try") == ([], False)
 
 
 @pytest.mark.asyncio
@@ -380,7 +386,7 @@ async def test_grading_falls_back_offline(monkeypatch):
 
     monkeypatch.setattr(llm, "complete", down)
     assert await tl.grade_check("Why Sakchi?", "Due to proximity to rich iron ore deposits", "near rich iron ore") == "CORRECT"
-    assert await tl.grade_points("Q", ["Mumbai has the Bombay Stock Exchange", "Bengaluru software firms"], "Bengaluru has software firms") == [1]
+    assert await tl.grade_points("Q", ["Mumbai has the Bombay Stock Exchange", "Bengaluru software firms"], "Bengaluru has software firms") == ([1], False)
 
 
 def test_side_fields_with_unknown_names_are_dropped():
@@ -671,3 +677,74 @@ def test_match_topic_by_content_finds_the_topic_that_teaches_a_question():
     assert match_topic_by_content("tell me about museums", titles, texts) == 1
     assert match_topic_by_content("what is photosynthesis", titles, texts) is None
     assert match_topic_by_content("", titles, texts) is None
+
+
+def test_filler_words_do_not_open_a_topic():
+    from app.services.topic_lesson import match_topic_by_content
+
+    texts = ["Do you want to give a sign to each number? Tell the answer."]
+    assert match_topic_by_content("in want to give ans for expersion 1,2,3,4\n\n1+2-3-4", ["Is This a Multiple Of?"], texts) is None
+    assert match_topic_by_content("I want to know about signs", ["Is This a Multiple Of?"], texts) == 0
+
+
+def test_match_topic_by_content_folds_lens_and_lenses_together():
+    """Live voice test 2026-12-21: "lenses" stemmed to "lens" but the title's "Lens" to "len"."""
+    from app.services.topic_lesson import match_topic_by_content
+
+    titles = [
+        "What Are Spherical Mirrors?",
+        "What Are the Characteristics of Images Formed by Spherical Mirrors?",
+        "What Are the Laws of Reflection?",
+        "What Is a Lens?",
+    ]
+    texts = [
+        "mirror curved spoon image",
+        "image formed mirror concave convex image erect inverted",
+        "angle incidence reflection",
+        "lens convex concave lens image formed rays converge lens focus",
+    ]
+    assert match_topic_by_content("Teach me how lenses form images", titles, texts) == 3
+    assert match_topic_by_content("images formed by mirrors", titles, texts) == 1
+
+
+def test_add_scenes_retries_a_refused_picture_once_with_the_reason() -> None:
+    import json as _json
+
+    from app.services.topic_lesson import add_scenes
+
+    calls: list[list[dict]] = []
+
+    def fake_complete(messages, **_kw):
+        calls.append(messages)
+        if len(calls) == 1:
+            return _json.dumps({"scenes": [{"step": 1, "scene": {"template": "no_such_template", "params": {}}}]})
+        return _json.dumps({"scenes": []})
+
+    plan = {"steps": [{"title": "Square numbers", "explain": "4 is 2 times 2.", "example": "", "check": {}}]}
+    out, notes = add_scenes(plan, "CLASS_8", "Mathematics - I", fake_complete)
+    assert len(calls) == 2
+    retry_payload = calls[1][-1]["content"]
+    assert "unknown template" in retry_payload and "refused_picture" in retry_payload
+    assert not out["steps"][0].get("scene")
+    assert any(n.startswith("scene dropped") for n in notes)
+
+
+def test_add_scenes_asks_again_when_no_pictures_and_reports_unreadable_replies() -> None:
+    from app.services.topic_lesson import add_scenes
+
+    plan = {"steps": [{"title": "Square numbers", "explain": "4 is 2 times 2.", "example": "", "check": {}}]}
+
+    def run(reply: str) -> tuple[int, list[str]]:
+        calls = []
+
+        def fake(messages, **_kw):
+            calls.append(messages)
+            return reply
+
+        notes = add_scenes(plan, "CLASS_8", "Mathematics", fake)[1]
+        return len(calls), notes
+
+    assert run('{"scenes": []}') == (2, [])
+    # Cut off mid-JSON: not saved as "done", so it is tried again later.
+    n, notes = run('{"scenes": [{"step": 1, "scene": {"templ')
+    assert n == 2 and notes == ["scene pass failed: unreadable reply"]

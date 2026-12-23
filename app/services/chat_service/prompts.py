@@ -1234,6 +1234,9 @@ def active_topic_lesson_block(lesson_context: str | None) -> str:
         "ACTIVE TOPIC LESSON (answer the side question using chapter context; "
         "do not invent that the topic has no steps — the lesson plan below is the teaching structure):\n"
         + text[:4000]
+        + "\nHOW TO END: the app asks the lesson question right after your reply. End on a statement. Do NOT end "
+        "with any question, check-in, guess prompt or offer (no \"Ready to try one?\", no \"Can you guess...?\"). "
+        "This overrides every other instruction about ending with a question."
     )
 
 

@@ -43,7 +43,7 @@ _STOCK_HALLUCINATIONS = frozenset({
 })
 
 
-def _hallucinated_segment(seg: dict) -> bool:
+def _hallucinated_segment(seg: dict, answering: bool = False) -> bool:
     no_speech = float(seg.get("no_speech_prob", 0.0))
     logprob = float(seg.get("avg_logprob", -0.5))
     if is_numeric_answer(seg.get("text") or ""):
@@ -58,6 +58,8 @@ def _hallucinated_segment(seg: dict) -> bool:
         return True
     key = re.sub(r"[^a-z' ]+", " ", (seg.get("text") or "").lower()).strip()
     key = re.sub(r"\s+", " ", key)
+    if answering and key == "you":
+        return no_speech > 0.08  # "What does 'thou' mean?" "You."
     return key in _STOCK_HALLUCINATIONS and (no_speech > 0.08 or logprob < -0.35)
 
 
@@ -124,10 +126,12 @@ async def transcribe_cloud(
     if payload is None:
         return None
 
+    # The voice server ends the prompt with the question the tutor just asked.
+    answering = (prompt or "").rstrip(" .").endswith("?")
     segs = payload.get("segments") or []
     kept, probs = [], []
     for seg in segs:
-        if _hallucinated_segment(seg):
+        if _hallucinated_segment(seg, answering):
             continue
         t = (seg.get("text") or "").strip()
         if t:
@@ -135,7 +139,7 @@ async def transcribe_cloud(
             probs.append(float(seg.get("avg_logprob", -0.5)))
     text = " ".join(kept) if segs else (payload.get("text") or "").strip()
     text = postprocess_voice_transcript(text.strip(), subject_name=subject_name)
-    if not text or not is_meaningful_voice_transcript(text):
+    if not text or not is_meaningful_voice_transcript(text, answering=answering):
         return {"transcript": "", "confidence": -2.0, "provider": "groq"}
     conf = sum(probs) / len(probs) if probs else -0.4
     return {"transcript": text, "confidence": conf, "provider": "groq"}

@@ -140,7 +140,7 @@ _AFFINITY: list[tuple[re.Pattern[str], str, int]] = [
     ),
     (re.compile(r"\b(cylinder)\b", re.I), "mensuration-cylinder", 85),
     (re.compile(r"\bmatchsticks?\b", re.I), "matchstick-squares", 100),
-    (re.compile(r"(?<!perfect\s)\bsquares?\b(?!\s*root)", re.I), "shape-lab", 95),
+    (re.compile(r"(?<!perfect\s)\bsquares?\b(?!\s*(?:root|numbers?\b|of\s+\d))", re.I), "shape-lab", 95),
     (re.compile(r"\brectangles?\b", re.I), "shape-lab", 90),
     (re.compile(r"\b(pentagon|hexagon|cuboid)\b", re.I), "shape-lab", 90),
     (re.compile(r"\b(2d|2\s*d|plane\s+figures?|polygons?)\b", re.I), "shape-lab", 40),

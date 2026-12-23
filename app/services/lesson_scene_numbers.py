@@ -59,8 +59,8 @@ def _factor_tree(p: dict, c: SceneCtx) -> dict:
         steps.append(f"{n} has no factors except 1 and itself, so {n} is a prime number.")
         return _out({"number": n}, {**d.values(bbox=[-3, -2, 3, 1]), "factors": fs}, steps,
                     [_slider("number", "Number", 2, 200 if n <= 200 else 10000, n)], [_claim("prime", _is_prime(n))])
-    if len(fs) > 7:
-        raise SceneError("too many factors to show step by step")
+    if len(fs) > 8:
+        raise SceneError("there must be at most 8 prime factors to show step by step")
     cur, x, y = n, 0.0, 0.0
     d.label(0, (x, y), str(n), fs=16, box=True)
     for i, f_ in enumerate(fs[:-1]):
@@ -79,7 +79,8 @@ def _factor_tree(p: dict, c: SceneCtx) -> dict:
     steps.append(last)
     if (c.cls or 6) >= 10:
         steps.append("Every whole number above 1 has exactly one such product of primes: the Fundamental Theorem of Arithmetic.")
-    return _out({"number": n}, {**d.values(), "factors": fs}, steps, [],
+    return _out({"number": n}, {**d.values(), "factors": fs}, steps,
+                [_slider("number", "Number", 2, 200, n)] if n <= 200 else [],
                 [_claim("factors multiply back to the number", math.prod(fs) == n),
                  _claim("all factors are prime", all(_is_prime(f_) for f_ in fs))])
 
@@ -97,7 +98,7 @@ def _hcf_lcm(p: dict, c: SceneCtx) -> dict:
             only_a.append(f_)
     only_b = rest_b
     if len(fa) + len(fb) > 12:
-        raise SceneError("too many factors to show")
+        raise SceneError("there must be at most 12 prime factors to show")
     hcf, lcm = math.prod(common), math.prod(common + only_a + only_b)
     d = Draw()
     d.add("circle", 0, c=(-1.2, 0), r=2.2, fill="blue", label=str(a))
@@ -118,7 +119,8 @@ def _hcf_lcm(p: dict, c: SceneCtx) -> dict:
              f"HCF = product of the middle = {j(common)}{'' if len(common) <= 1 else f' = {hcf}'}." if common else "Nothing is shared, so HCF = 1.",
              f"LCM = product of every number in the circles = {lcm}.",
              f"Check: HCF × LCM = {hcf} × {lcm} = {hcf * lcm} = {a} × {b}."]
-    return _out({"a": a, "b": b}, {**d.values(), "hcf": hcf, "lcm": lcm}, steps, [],
+    return _out({"a": a, "b": b}, {**d.values(), "hcf": hcf, "lcm": lcm}, steps,
+                [_slider("a", "First number", 2, 100, a), _slider("b", "Second number", 2, 100, b)] if max(a, b) <= 100 else [],
                 [_claim("HCF divides both", a % hcf == 0 and b % hcf == 0), _claim("HCF = gcd", hcf == math.gcd(a, b)),
                  _claim("HCF × LCM = a × b", hcf * lcm == a * b)])
 
@@ -204,7 +206,8 @@ def _divisibility(p: dict, c: SceneCtx) -> dict:
     d.label(3, (len(ds) / 2, -0.8), f"{n} ÷ {k} = {q} r {r}", fs=14, color="green" if r == 0 else "red")
     steps = [f"Is {n} divisible by {k}?", f"Rule for {k}: {_DIV_RULES[k]}.", f"Here: {work}",
              f"So {n} is {'' if ok else 'not '}divisible by {k}. Check: {n} ÷ {k} = {q} remainder {r}."]
-    return _out({"number": n, "by": k}, {**d.values(), "divisible": ok}, steps, [],
+    return _out({"number": n, "by": k}, {**d.values(), "divisible": ok}, steps,
+                [_slider("number", "Number", 10 ** (len(ds) - 1) if n > 99 else 10, 10 ** len(ds) - 1, n)] if n <= 9999 else [],
                 [_claim("rule agrees with real division", ok == (r == 0))])
 
 

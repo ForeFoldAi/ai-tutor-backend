@@ -717,28 +717,79 @@ async def topic_lesson(
     then answers as a normal chat turn.
     """
     from app.modules.student_learning.chapter_access import assert_chapter_access_new_session
-    from app.services.topic_lesson import build_topic_lesson
+    from app.services import lesson_progress
+    from app.services.llm_client import seconds_until_available
+    from app.services.topic_lesson import build_topic_lesson, ready_topics
 
     assert_chapter_access_new_session(_current_user, req.chapter_ids)
     chapter_name = req.chapter or (req.chapter_names[0] if req.chapter_names else "")
+    scope = dict(
+        board=req.board,
+        class_level=req.class_level,
+        subject_name=req.subject_name,
+        chapter_ids=req.chapter_ids,
+        chapter_name=chapter_name,
+    )
+    # Only a plan build has progress to show; "which topic is it" answers at once.
+    tracked = req.topic_index is not None and not req.resolve_only and bool(req.chapter_ids)
+
+    def build() -> dict | None:
+        if tracked:
+            lesson_progress.begin(req.chapter_ids[0], req.topic_index)
+        try:
+            out = build_topic_lesson(
+                **scope,
+                topic_ref=req.topic_ref,
+                topic_index=req.topic_index,
+                current_index=req.current_index,
+                resolve_only=req.resolve_only,
+                match_content=req.match_content,
+            )
+        except Exception as exc:
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            if tracked and code in (429, 503):
+                lesson_progress.finish("waiting", max(5.0, seconds_until_available("topic_lesson")))
+            elif tracked:
+                lesson_progress.finish("failed")
+            raise
+        if tracked:
+            lesson_progress.finish("ready" if out else "failed")
+        return out
+
     try:
-        lesson = await asyncio.to_thread(
-            build_topic_lesson,
-            board=req.board,
-            class_level=req.class_level,
-            subject_name=req.subject_name,
-            chapter_ids=req.chapter_ids,
-            chapter_name=chapter_name,
-            topic_ref=req.topic_ref,
-            topic_index=req.topic_index,
-            current_index=req.current_index,
-            resolve_only=req.resolve_only,
-            match_content=req.match_content,
-        )
+        lesson = await asyncio.to_thread(build)
     except Exception as exc:
         logger.warning("[LESSON] topic lesson failed for %s %r: %s", req.chapter_ids, req.topic_ref, exc)
         lesson = None
-    return {"found": True, **lesson} if lesson else {"found": False}
+    if lesson:
+        return {"found": True, **lesson}
+    if not tracked:
+        return {"found": False}
+    # Why there is no lesson, when to try again, and what the student can open meanwhile.
+    out = {"found": False, "progress": lesson_progress.snapshot(req.chapter_ids[0], req.topic_index), "ready_topics": []}
+    try:
+        out["ready_topics"] = await asyncio.to_thread(ready_topics, **scope)
+    except Exception as exc:
+        logger.warning("[LESSON] ready topics for %s: %s", req.chapter_ids, exc)
+    return out
+
+
+class TopicLessonProgressRequest(BaseModel):
+    chapter_ids: list[str]
+    topic_index: int
+
+
+@app.post("/auth/topic-lesson/progress")
+async def topic_lesson_progress(
+    req: TopicLessonProgressRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """How far a lesson being built has got: {status, percent, stage, retry_in}."""
+    from app.services import lesson_progress
+
+    if not req.chapter_ids:
+        return {"status": "none", "percent": 0, "stage": ""}
+    return lesson_progress.snapshot(req.chapter_ids[0], req.topic_index)
 
 
 class TopicLessonCompleteRequest(BaseModel):
@@ -770,7 +821,8 @@ async def topic_lesson_grade(
     answer = (req.answer or "")[:2000]
     if req.points:
         points = [p[:300] for p in req.points[:8]]
-        return {"covered": await grade_points(req.question[:500], points, answer)}
+        covered, not_answer = await grade_points(req.question[:500], points, answer)
+        return {"covered": covered, "not_answer": not_answer}
     return {"grade": await grade_check(req.question[:500], req.expected[:500], answer)}
 
 

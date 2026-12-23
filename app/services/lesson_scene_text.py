@@ -20,7 +20,9 @@ _STOP = frozenset(
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", (text or "").lower())
+    # "100th" / "2nd" are the numbers 100 / 2: "Toggles every 100th locker" was refused against "100".
+    text = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", (text or "").lower())
+    return re.findall(r"[a-z0-9]+", text)
 
 
 def _stem(w: str) -> str:
@@ -29,7 +31,9 @@ def _stem(w: str) -> str:
 
 
 def _content(text: str) -> list[str]:
-    return [w for w in _words(text) if w not in _STOP and len(w) > 1]
+    # Single digits count: dropping them left the label "1" or "9" with no words, so it was always
+    # refused (2026-12-21: most maths step pictures were lost to "item not in the step text: '1'").
+    return [w for w in _words(text) if w not in _STOP and (len(w) > 1 or w.isdigit())]
 
 
 def grounded_label(label: str, text: str) -> bool:
@@ -62,14 +66,25 @@ def _label(raw, text: str, what: str, max_words: int = 6) -> str:
     return s
 
 
+# Headings that only organise a picture. They add no fact, so they need not be in the step.
+_NEUTRAL = frozenset("step example meaning value number rule result answer method digit name type form use first second third".split())
+
+
+def _aspect(raw, text: str) -> str:
+    s = re.sub(r"\s+", " ", str(raw or "")).strip().strip(".")
+    words = [w for w in _words(s) if w not in _STOP]
+    if words and len(words) <= 3 and all(w.rstrip("s") in _NEUTRAL or w.isdigit() and len(w) == 1 for w in words) and not s.isdigit():
+        return s
+    return _label(raw, text, "aspect", 4)
+
+
 def _note(raw, text: str) -> str:
     s = re.sub(r"\s+", " ", str(raw or "")).strip()
     if not s:
         return ""
-    if len(s.split()) > 12:
-        raise SceneError(f"note too long: {s!r}")
-    if not grounded_note(s, text):
-        raise SceneError(f"note adds words not in the step text: {s!r}")
+    # A note is optional: leave out a bad one and keep the picture.
+    if len(s.split()) > 12 or not grounded_note(s, text):
+        return ""
     return s.rstrip(".")
 
 
@@ -99,7 +114,10 @@ def _process_steps(p: dict, c: SceneCtx) -> dict:
     if len(set(labels)) != len(labels):
         raise SceneError("repeated node")
     title = str(p.get("title") or "").strip()
-    title = _label(title, c.text, "title", 6) if title else ""
+    try:
+        title = _label(title, c.text, "title", 6) if title else ""
+    except SceneError:
+        title = ""  # the default title is used instead
     steps: list[str] = []
     if kind == "chain":
         steps.append(f"Follow the arrows: each one points to what eats it.")
@@ -170,7 +188,7 @@ def _compare_two(p: dict, c: SceneCtx) -> dict:
             raise SceneError("row must be an object")
         rows.append(
             {
-                "aspect": _label(raw.get("aspect"), c.text, "aspect", 4),
+                "aspect": _aspect(raw.get("aspect"), c.text),
                 "left": _label(raw.get("left"), c.text, "cell", 6),
                 "right": _label(raw.get("right"), c.text, "cell", 6),
             }

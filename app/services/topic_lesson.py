@@ -24,8 +24,15 @@ import threading
 from difflib import SequenceMatcher
 from typing import Any
 
+from app.services import lesson_progress
 from app.services.lesson_scene import build_scene_verbose, planner_scene_guide, scene_subject
+from app.services.lesson_scene import WORD_TEMPLATES
+from app.services.lesson_scene_solve import auto_scene
+from app.services.lesson_scene_verify import scene_problems
 from app.services.lesson_scene_verify import verify_plan
+from app.services.lesson_worked import WORKED_PASS, add_worked, fit_worked, needs_worked
+from app.services.open_ask import grade_open_ask, is_open_ask
+from app.services.topic_lesson_interactive import drop_unmatched_interactives
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +121,21 @@ def _stem(word: str) -> str:
     return word
 
 
+def _fold(word: str) -> str:
+    """_stem applied until stable, so a word and its plural always meet: "lens" and "lenses" both
+    fold to "len" (one pass gave "len" vs "lens", and "teach me lenses" opened a mirrors topic)."""
+    once = _stem(word)
+    return _stem(once) if once != word else once
+
+
+# Words of the request itself, found in every topic's text: "I want to give the answer for…" opened
+# topic 1 because the text also had "want" and "give" (live test 2026-12-23).
+_ASK_WORDS = frozenset(
+    "want wants like need give gives tell say said know ans answer answers question questions show find "
+    "get got try some one more about also here this that have has was were you your our can could would".split()
+)
+
+
 def match_topic_by_content(ref: str, titles: list[str], texts: list[str]) -> int | None:
     """0-based topic whose title or text best covers a question ("what is urbanisation?").
 
@@ -121,14 +143,14 @@ def match_topic_by_content(ref: str, titles: list[str], texts: list[str]) -> int
     topic that teaches it. A word in the title counts more than one in the text, and at least
     half of the question's words must appear in the winning topic.
     """
-    want = {_stem(w) for w in _words(ref)}
+    want = {_fold(w) for w in _words(ref) - _ASK_WORDS}
     if not want or not titles:
         return None
     need = max(1, -(-len(want) // 2))
     best: tuple[float, int] | None = None
     for i, title in enumerate(titles):
-        in_title = {_stem(w) for w in _words(title)}
-        body = [_stem(w) for w in re.findall(r"[a-z0-9]+", (texts[i] if i < len(texts) else "").lower())]
+        in_title = {_fold(w) for w in _words(title)}
+        body = [_fold(w) for w in re.findall(r"[a-z0-9]+", (texts[i] if i < len(texts) else "").lower())]
         counts: dict[str, int] = {}
         for w in body:
             if w in want:
@@ -481,6 +503,8 @@ def _level(class_level: str) -> str:
 
 def _clean_str(v: Any, limit: int) -> str:
     s = re.sub(r"\s+", " ", str(v or "")).strip()
+    # "2*10" and "(P/C) * 100" are sums, not markdown: keep them as × before the stars go.
+    s = re.sub(r"(?<=[\w)%²³])(?: \* |\*)(?=[\d(₹])|(?<=[\d)%²³])(?: \* |\*)(?=[A-Za-z])", " × ", s)
     s = re.sub(r"[*_#`]+", "", s)
     return s[:limit]
 
@@ -754,7 +778,8 @@ def validate_plan(
             step["interactive"] = interactive
         if raw.get("scene") is not None:
             # Drawn by code, every number checked; dropped (falls back to figure/lab) on any doubt.
-            step_text = " ".join((explain, step["example"], question, answer))
+            # The step title is lesson text too: a picture titled like its step is not new content.
+            step_text = " ".join((step["title"], explain, step["example"], question, answer))
             scene, why = build_scene_verbose(raw.get("scene"), class_level, step_text)
             if scene:
                 step["scene"] = scene
@@ -890,6 +915,10 @@ def _parse_json(raw: str) -> Any:
 
 def _cache_key(upload_id: str, text_hash: str) -> str:
     return f"{_CACHE_PREFIX}/v{LESSON_VERSION}/{upload_id}/{text_hash}.json"
+
+
+def _plan_key(upload_id: str, topic_title: str, source: str) -> str:
+    return _cache_key(upload_id, hashlib.sha1(f"{topic_title}\n{source}".encode("utf-8")).hexdigest()[:16])
 
 
 def _load(key: str) -> dict | None:
@@ -1251,65 +1280,180 @@ def _polish_once(
 
 
 # Bump to re-run add_scenes + verify_plan on every cached plan the next time its topic opens.
-SCENE_PASS = 5
+# 6/7: the label checker no longer refuses single digits ("1", "9") or ordinals ("100th"), and step
+# titles count as step text, so pictures dropped for that are proposed and checked again; 7 retries refused pictures once.
+# 8: longer reply cap (long lessons lost every picture) and one more ask after "no pictures".
+# 9: worked-problem pictures (equations, percent change, rounding, standard form...), sliders on more
+# pictures (saved ones are rebuilt), and fewer pictures refused over a heading, note or comma.
+# 10: worked sums the planner skipped get a picture found by code; "25% of 120 = ..." no longer fails the arithmetic check.
+# 11: code-found pictures also when the provider refuses; factor trees for square roots; no half equations.
+# 12: things to explore (locker puzzle, factor pairs, tiles...), which replace fixed word charts.
+# 13: sums checker no longer changes "84%" or "3x3" slips wrongly.
+SCENE_PASS = 13
 
 _ADD_SCENES = """You add code-drawn, animated pictures to a {level} lesson that is already written. For each step
 below, choose ONE template from the list that shows what that step explains, using the numbers and
 words of its explain or example (not the practice question). Give a picture to every step a template
-fits: a worked example, a rule with numbers, a process, a comparison, a shape, an experiment. Skip only
+fits: a worked example, a rule with numbers, a process, a comparison, a shape, an experiment. When both a
+number picture and a word picture (process_steps, compare_two, sort_groups) fit, choose the number picture:
+the student can change its numbers. For a puzzle or an idea, look first for a template that lets the student
+try that exact idea. Skip only
 steps that no template shows. Never change the lesson.
 Return JSON {{"scenes": [{{"step": <step number>, "scene": {{"template": "...", "params": {{...}}}}}}]}}.
 """
 
 
-def add_scenes(plan: dict, class_level: str, subject_name: str, complete) -> tuple[dict, list[str]]:
-    """One call for a cached plan made before pictures existed: pick a picture for each step that fits.
+_RETRY_SCENES = """Some pictures you chose were refused by the checker. The reason is given for each step.
+Fix each one (same or another template) so it passes: every label, title, group and note must use
+words and numbers that appear in that step's own text, and numbers must stay inside the template's
+ranges. If no template can show the step honestly, leave it out.
+Return JSON {{"scenes": [{{"step": <step number>, "scene": {{"template": "...", "params": {{...}}}}}}]}}.
+"""
 
-    Each one is built and checked like a planner scene; anything doubtful is left out."""
-    steps = plan.get("steps") or []
-    if not steps or all(st.get("scene") for st in steps) or scene_subject(subject_name) is None:
-        return plan, []
-    guide = planner_scene_guide(class_level, subject_name)
-    view = [
-        {"step": i + 1, "title": st.get("title", ""), "explain": st.get("explain", ""), "example": st.get("example", ""),
-         "question": (st.get("check") or {}).get("question", ""), "answer": (st.get("check") or {}).get("answer", "")}
-        for i, st in enumerate(steps)
-        if not st.get("scene")
-    ]
-    try:
-        raw = complete(
-            [
-                {"role": "system", "content": _ADD_SCENES.format(level=_level(class_level)) + "\n" + guide},
-                {"role": "user", "content": json.dumps(view, ensure_ascii=False)},
-            ],
-            feature="topic_lesson",
-            max_tokens=1500,
-            temperature=0.1,
-        )
-    except Exception as exc:  # noqa: BLE001 - provider down or out of quota: try again next open
-        return plan, [f"scene pass failed: {type(exc).__name__}"]
-    data = _parse_json(raw) or {}
-    notes: list[str] = []
-    steps = [dict(st) for st in steps]
-    for item in data.get("scenes") or []:
+
+# 1500 cut off the reply for lessons of ~10 steps, and every picture was lost without a note.
+_SCENE_MAX_TOKENS = 4000
+
+_ASK_AGAIN = """
+
+An earlier reply gave no usable pictures. Go through the steps one at a time and give a picture to each
+step with a worked example, a rule with numbers, a method in stages or a comparison. If truly none of
+the templates fits any step, return {"scenes": []}."""
+
+
+def _scene_text(st: dict) -> str:
+    chk = st.get("check") or {}
+    return " ".join(
+        (st.get("title") or "", st.get("explain") or "", st.get("example") or "", chk.get("question") or "", chk.get("answer") or "")
+    )
+
+
+def _open_for_picture(st: dict) -> bool:
+    """No picture yet, or only a fixed chart of the step's words."""
+    return not st.get("scene") or st["scene"].get("template") in WORD_TEMPLATES
+
+
+def _apply_scenes(data: Any, steps: list[dict], class_level: str, notes: list[str]) -> dict[int, tuple[Any, str]]:
+    """Build and check each proposed scene; return the refused ones by step index with the reason."""
+    refused: dict[int, tuple[Any, str]] = {}
+    for item in (data or {}).get("scenes") or []:
         if not isinstance(item, dict):
             continue
         try:
             i = int(item.get("step")) - 1
         except (TypeError, ValueError):
             continue
-        if not 0 <= i < len(steps) or steps[i].get("scene"):
+        if not 0 <= i < len(steps) or not _open_for_picture(steps[i]):
             continue
         st = steps[i]
-        chk = st.get("check") or {}
-        text = " ".join((st.get("explain") or "", st.get("example") or "", chk.get("question") or "", chk.get("answer") or ""))
-        scene, why = build_scene_verbose(item.get("scene"), class_level, text)
+        scene, why = build_scene_verbose(item.get("scene"), class_level, _scene_text(st))
+        if scene and st.get("scene"):
+            # Replacing a word chart: only with something the student can change, and only if it truly fits.
+            if not scene.get("sliders"):
+                continue
+            problems, fixes = scene_problems(scene, " ".join((st.get("explain") or "", st.get("example") or "")))
+            if problems or fixes:
+                notes.append(f"kept the word chart: {problems[:1] or 'numbers differ'} (step {st.get('title')!r})")
+                continue
         if scene:
             st["scene"] = scene
             notes.append(f"scene added to step {i + 1}: {scene['template']}")
+            refused.pop(i, None)
         else:
             notes.append(f"scene dropped: {why} (step {st.get('title')!r})")
+            refused[i] = (item.get("scene"), why)
+    return refused
+
+
+def _rebuild_scenes(plan: dict, class_level: str) -> dict:
+    """Saved pictures get the current drawing and sliders. One that no longer builds is kept as it was."""
+    steps = []
+    for st in plan.get("steps") or []:
+        old = st.get("scene")
+        if old:
+            new, _ = build_scene_verbose({"template": old.get("template"), "params": old.get("params")}, class_level, _scene_text(st))
+            st = {**st, "scene": new or old}
+        steps.append(st)
+    return {**plan, "steps": steps}
+
+
+def _add_auto_scenes(plan: dict, class_level: str, subject_name: str, notes: list[str]) -> tuple[dict, list[str]]:
+    """Fill steps still without a picture from their own worked sums. Needs no provider."""
+    if scene_subject(subject_name) != "math":
+        return plan, notes
+    steps = [dict(st) for st in plan.get("steps") or []]
+    for i, st in enumerate(steps):
+        if _open_for_picture(st):
+            found = auto_scene(" ".join((st.get("explain") or "", st.get("example") or "")), class_level)
+            if found:
+                st["scene"] = found
+                notes.append(f"scene added to step {i + 1}: {found['template']} (found by code)")
     return {**plan, "steps": steps}, notes
+
+
+def add_scenes(plan: dict, class_level: str, subject_name: str, complete) -> tuple[dict, list[str]]:
+    """One call for a cached plan made before pictures existed: pick a picture for each step that fits.
+
+    Each one is built and checked like a planner scene; anything doubtful is left out. Pictures the
+    checker refused go back once with the reason, so a wrong word or range can be fixed: most maths
+    steps used to lose their picture over a label like "Finding Next Square" (live test 2026-12-21)."""
+    steps = plan.get("steps") or []
+    if not steps or not any(_open_for_picture(st) for st in steps) or scene_subject(subject_name) is None:
+        return plan, []
+    guide = planner_scene_guide(class_level, subject_name)
+    view = [
+        {"step": i + 1, "title": st.get("title", ""), "explain": st.get("explain", ""), "example": st.get("example", ""),
+         "question": (st.get("check") or {}).get("question", ""), "answer": (st.get("check") or {}).get("answer", "")}
+        for i, st in enumerate(steps)
+        if _open_for_picture(st)
+    ]
+    def ask(extra: str = "") -> dict | None:
+        raw = complete(
+            [
+                {"role": "system", "content": _ADD_SCENES.format(level=_level(class_level)) + "\n" + guide},
+                {"role": "user", "content": json.dumps(view, ensure_ascii=False) + extra},
+            ],
+            feature="topic_lesson",
+            max_tokens=_SCENE_MAX_TOKENS,
+            temperature=0.1,
+        )
+        data = _parse_json(raw)
+        return data if isinstance(data, dict) else None
+
+    try:
+        data = ask()
+        if not (data or {}).get("scenes"):
+            # "No pictures" for a whole lesson, or a reply that cannot be read: ask once more.
+            data = ask(_ASK_AGAIN) or data
+    except Exception as exc:  # noqa: BLE001 - provider down or out of quota: try again next open
+        return _add_auto_scenes(plan, class_level, subject_name, [f"scene pass failed: {type(exc).__name__}"])
+    if data is None:
+        return _add_auto_scenes(plan, class_level, subject_name, ["scene pass failed: unreadable reply"])
+    notes: list[str] = []
+    steps = [dict(st) for st in steps]
+    refused = _apply_scenes(data, steps, class_level, notes)
+    if refused:
+        retry = [
+            {**next(v for v in view if v["step"] == i + 1), "refused_picture": sc, "reason": why}
+            for i, (sc, why) in sorted(refused.items())
+            if any(v["step"] == i + 1 for v in view)
+        ]
+        try:
+            raw2 = complete(
+                [
+                    {"role": "system", "content": _RETRY_SCENES + "\n" + guide},
+                    {"role": "user", "content": json.dumps(retry, ensure_ascii=False)},
+                ],
+                feature="topic_lesson",
+                max_tokens=_SCENE_MAX_TOKENS,
+                temperature=0.1,
+            )
+            retry_notes: list[str] = []
+            _apply_scenes(_parse_json(raw2), steps, class_level, retry_notes)
+            notes += [f"retry: {n}" for n in retry_notes]
+        except Exception as exc:  # noqa: BLE001 - the first pass still counts
+            notes.append(f"scene retry skipped: {type(exc).__name__}")
+    return _add_auto_scenes({**plan, "steps": steps}, class_level, subject_name, notes)
 
 
 def fit_plan_source(source: str, prompt_overhead: str, budget_tokens: int = 0) -> str:
@@ -1325,6 +1469,10 @@ def fit_plan_source(source: str, prompt_overhead: str, budget_tokens: int = 0) -
     return cut[: end + 1] if end > room * 0.7 else cut
 
 
+def _worked_failed(notes: list[str]) -> bool:
+    return any(n.startswith("worked pass failed") for n in notes)
+
+
 def plan_topic(
     source: str,
     *,
@@ -1337,20 +1485,29 @@ def plan_topic(
     complete=None,
 ) -> tuple[dict | None, list[str]]:
     """Cached plan for one topic text; one LLM call the first time any student opens it."""
-    text_hash = hashlib.sha1(f"{topic_title}\n{source}".encode("utf-8")).hexdigest()[:16]
-    key = _cache_key(upload_id, text_hash)
+    key = _plan_key(upload_id, topic_title, source)
     hit = _load(key)
     if hit and hit.get("polished", True) and hit.get("deepened") and hit.get("scene_pass") == SCENE_PASS:
-        return hit.get("plan"), hit.get("warnings") or []
+        if hit.get("worked_pass") == WORKED_PASS or not needs_worked(hit["plan"], subject_name):
+            return hit.get("plan"), hit.get("warnings") or []
     with _lock_for(key):
         if complete is None:
             from app.services.llm_client import complete_sync as complete
         hit = _load(key)
         if hit and hit.get("polished", True) and hit.get("deepened"):
             if hit.get("scene_pass") == SCENE_PASS:
-                return hit.get("plan"), hit.get("warnings") or []
+                if hit.get("worked_pass") == WORKED_PASS or not needs_worked(hit["plan"], subject_name):
+                    return hit.get("plan"), hit.get("warnings") or []
+                # Saved before worked problems had steps: write them once, then save.
+                lesson_progress.stage("checking")
+                plan, notes = add_worked(hit["plan"], class_level, subject_name, complete)
+                warnings = (hit.get("warnings") or []) + notes
+                if not _worked_failed(notes):
+                    _save(key, {**hit, "plan": plan, "warnings": warnings, "worked_pass": WORKED_PASS})
+                return plan, warnings
             # Saved before pictures (or before this checker): add and check them once, then save.
-            plan, notes = add_scenes(hit["plan"], class_level, subject_name, complete)
+            lesson_progress.stage("pictures")
+            plan, notes = add_scenes(_rebuild_scenes(hit["plan"], class_level), class_level, subject_name, complete)
             plan, vnotes = verify_plan(plan, class_level, complete)
             warnings = (hit.get("warnings") or []) + notes + vnotes
             if not any(n.startswith("scene pass failed") for n in notes):
@@ -1358,16 +1515,22 @@ def plan_topic(
             return plan, warnings
         if hit and hit.get("plan") and hit.get("polished", True):
             # Cached before copyable checks were rewritten: rewrite them once, then save.
+            lesson_progress.stage("questions")
             plan, notes = deepen_checks(hit["plan"], source, class_level, complete)
             done = not any(n.startswith("deepen failed") for n in notes)
+            plan, snotes = add_scenes(_rebuild_scenes(plan, class_level), class_level, subject_name, complete)
+            notes = notes + snotes
+            pictured = not any(n.startswith("scene pass failed") for n in snotes)
             plan, vnotes = verify_plan(plan, class_level, complete)
             notes = notes + vnotes
             warnings = (hit.get("warnings") or []) + notes
             if done:
-                _save(key, {**hit, "plan": plan, "warnings": warnings, "deepened": True})
+                _save(key, {**hit, "plan": plan, "warnings": warnings, "deepened": True,
+                            **({"scene_pass": SCENE_PASS} if pictured else {})})
             return plan, warnings
         if hit and hit.get("plan"):
             # Saved while the polish could not run (rate limit / provider down): try it again now.
+            lesson_progress.stage("simplifying")
             plan, notes = polish_plan(hit["plan"], source, class_level, complete)
             ok = not _polish_failed(notes)
             plan, vnotes = verify_plan(plan, class_level, complete)
@@ -1391,6 +1554,7 @@ def plan_topic(
             )
         user = head + prompt_source
         plan, warnings = None, []
+        lesson_progress.stage("writing")
         for attempt in range(2):
             raw = complete(
                 [
@@ -1412,12 +1576,19 @@ def plan_topic(
                 break
             logger.warning("[LESSON] plan attempt %d for %r rejected: %s", attempt + 1, topic_title, warnings[-3:])
         if plan:
+            lesson_progress.stage("simplifying")
             plan, polish_notes = polish_plan(plan, source, class_level, complete)
+            lesson_progress.stage("questions")
             plan, deepen_notes = deepen_checks(plan, source, class_level, complete)
             # One focused call fills pictures the big plan left out (it often skips them).
+            lesson_progress.stage("pictures")
             plan, scene_notes = add_scenes(plan, class_level, subject_name, complete)
             # Polish and deepen reword the steps: check the final words against the pictures.
+            lesson_progress.stage("checking")
             plan, verify_notes = verify_plan(plan, class_level, complete)
+            # Last, so the steps are written from the final wording of each problem.
+            plan, worked_notes = add_worked(plan, class_level, subject_name, complete)
+            verify_notes = verify_notes + worked_notes
             warnings = warnings + polish_notes + deepen_notes + scene_notes + verify_notes
             # A plan whose polish failed is still saved (so the slow plan call isn't repeated),
             # marked unpolished, and the polish is retried the next time the topic is opened.
@@ -1430,6 +1601,7 @@ def plan_topic(
                     "polished": not _polish_failed(polish_notes),
                     "deepened": not any(n.startswith("deepen failed") for n in deepen_notes),
                     "scene_pass": SCENE_PASS if not any(n.startswith("scene pass failed") for n in scene_notes) else 0,
+                    **({} if _worked_failed(worked_notes) else {"worked_pass": WORKED_PASS}),
                 },
             )
         return plan, warnings
@@ -1609,7 +1781,8 @@ def build_topic_lesson(
         return None
     if warnings:
         logger.info("[LESSON] %r plan warnings: %s", titles[topic_index], warnings[:5])
-    plan = fit_step_figures(plan, figures)
+    plan = fit_worked(fit_step_figures(plan, figures), subject_name)
+    plan = drop_unmatched_interactives(plan, titles[topic_index], class_level, subject_name)
     return {
         "topic_index": topic_index,
         "topic_title": titles[topic_index],
@@ -1619,6 +1792,31 @@ def build_topic_lesson(
         "plan": plan,
         "figures": {k: v for k, v in figures.items() if any(k in s["figures"] for s in plan["steps"])},
     }
+
+
+def ready_topics(
+    *, board: str, class_level: str, subject_name: str, chapter_ids: list[str], chapter_name: str
+) -> list[dict]:
+    """Topics of the chapter whose lesson is already saved, so it opens without the AI."""
+    from app.modules.student_learning.topic_progress import chapter_outline_and_chunks, list_chapter_topics
+
+    if not chapter_ids or not str(chapter_ids[0]).isdigit():
+        return []
+    cid = int(chapter_ids[0])
+    kw = dict(
+        chapter_id=cid, board=board, class_level=class_level, subject_name=subject_name, chapter_name=chapter_name
+    )
+    topics = [t for t in list_chapter_topics(**kw) if t.get("title")]
+    titles = [str(t["title"]) for t in topics]
+    outline, chunks = chapter_outline_and_chunks(**kw)
+    slices = [(_topic_source(topics, titles, j, chunks, outline) or ("", []))[0] for j in range(len(titles))]
+    owners = figure_owners(slices)
+    return [
+        {"topic_index": j, "topic_title": title}
+        for j, title in enumerate(titles)
+        if slices[j]
+        and (_load(_plan_key(str(cid), title, rehome_figure_captions(slices, j, owners))) or {}).get("plan")
+    ]
 
 
 def mark_topic_complete(
@@ -1694,19 +1892,25 @@ _CHECK_SYSTEM = (
 _POINTS_SYSTEM = (
     "A school student answered a question. For each numbered point, decide if the answer states that idea, in any "
     "words. Be fair but do not give credit for a point the answer does not contain. "
-    'JSON only: {"covered":[numbers of the points the answer contains]}'
+    "Set attempt to false only when the student is not trying to answer: they ask something, talk about the "
+    "conversation, clarify their own words, complain or make a request. Any try at answering, however wrong or short, "
+    'is attempt true. JSON only: {"attempt":true or false,"covered":[numbers of the points the answer contains]}'
 )
 
 
 async def grade_check(question: str, expected: str, answer: str) -> str:
     from app.services.llm_client import complete
 
+    # "Write one expression using 1, 2, 3, 4": the saved answer is one of many right ones.
+    if exact := grade_open_ask(question, answer):
+        return exact
+    note = "\nThe expected answer is only one example: any answer that fits the question is CORRECT." if is_open_ask(question) else ""
     fallback = "CORRECT" if point_covered(expected, answer) else "INCORRECT"
     try:
         raw = await complete(
             [
                 {"role": "system", "content": _CHECK_SYSTEM},
-                {"role": "user", "content": f"Question: {question}\nExpected: {expected}\nStudent: {answer}"},
+                {"role": "user", "content": f"Question: {question}\nExpected: {expected}\nStudent: {answer}{note}"},
             ],
             feature="chat",
             max_tokens=200,
@@ -1721,11 +1925,12 @@ async def grade_check(question: str, expected: str, answer: str) -> str:
     return next((g for g in _GRADES if g in raw), fallback)
 
 
-async def grade_points(question: str, points: list[str], answer: str) -> list[int]:
+async def grade_points(question: str, points: list[str], answer: str) -> tuple[list[int], bool]:
+    """(indexes of the covered points, True when the reply was not an attempt to answer)."""
     from app.services.llm_client import complete
 
     if not points:
-        return []
+        return [], False
     fallback = [i for i, p in enumerate(points) if point_covered(p, answer)]
     listed = "\n".join(f"{i + 1}. {p}" for i, p in enumerate(points))
     try:
@@ -1742,14 +1947,15 @@ async def grade_points(question: str, points: list[str], answer: str) -> list[in
         )
     except Exception as exc:
         logger.warning("[LESSON] grade_points failed: %s", exc)
-        return fallback
+        return fallback, False
     m = re.search(r'\{[^{}]*"covered"[^{}]*\}', re.sub(r"<think>[\s\S]*?</think>", "", raw or ""))
     try:
-        nums = json.loads(m.group(0))["covered"] if m else None
-    except (json.JSONDecodeError, KeyError, TypeError):
-        nums = None
+        parsed = json.loads(m.group(0)) if m else {}
+    except json.JSONDecodeError:
+        parsed = {}
+    nums = parsed.get("covered")
     if not isinstance(nums, list):
-        return fallback
+        return fallback, False
     out: list[int] = []
     for n in nums:
         try:
@@ -1758,4 +1964,4 @@ async def grade_points(question: str, points: list[str], answer: str) -> list[in
             continue
         if 0 <= i < len(points) and i not in out:
             out.append(i)
-    return sorted(out)
+    return sorted(out), not out and parsed.get("attempt") is False

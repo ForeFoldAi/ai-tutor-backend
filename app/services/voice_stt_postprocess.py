@@ -186,7 +186,14 @@ def is_whisper_hallucination(text: str) -> bool:
     return False
 
 
-def is_meaningful_voice_transcript(text: str) -> bool:
+# Two- and three-letter sounds that are not an answer; "sun", "ice", "cow" are.
+# Keep in sync with FILLER_WORDS in Voice stt-quality.ts.
+_FILLER_WORDS = frozenset(
+    "um uh uhm hm hmm mm mmm ah aah oh ooh eh er erm huh the an and so of to is it in on at".split()
+)
+
+
+def is_meaningful_voice_transcript(text: str, *, answering: bool = False) -> bool:
     """Reject punctuation-only and Whisper junk before a voice turn is committed."""
     raw = (text or "").strip()
     if is_numeric_answer(raw):
@@ -203,7 +210,12 @@ def is_meaningful_voice_transcript(text: str) -> bool:
         return False
     if len(words) == 1:
         w = words[0].lower()
-        return w in _SHORT_OK or len(w) >= 4
+        if w in _SHORT_OK:
+            return True
+        # Whisper writes "you" on silence, but it is also the answer to "What does 'thou' mean?".
+        if w == "you":
+            return answering
+        return len(w) >= 2 and bool(re.search(r"[aeiouy]", w)) and w not in _FILLER_WORDS
     return any(len(w) >= 2 for w in words)
 
 

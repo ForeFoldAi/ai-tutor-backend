@@ -75,17 +75,18 @@ def _science_panel(query: str, class_level: str, experiment_type: str | None) ->
 
 def _math_panel(query: str, class_level: str, subject_name: str, topic_key: str | None) -> dict | None:
     try:
-        from app.services.math_lesson.fallbacks import build_fallback_math_lesson
         from app.services.math_lesson.service import _seed_sliders_from_question
         from app.services.math_lesson.visual_catalog import match_query_topic_visualization
 
-        # Planner already chose a visual for this step — always try catalog, then fallback.
+        # Only a visual the words really name. The class default (a line-graph explorer for
+        # Class 8) on a step about consecutive numbers confuses more than no visual at all.
         _ = subject_name
-        hit = match_query_topic_visualization(query, class_level=class_level)
+        # The tutor sends "query — step title — topic title". Match on what the step asked for:
+        # a title like "Breaking Even: Algebraic Expressions" alone opened (a + b)² tiles.
+        asked = query.split(" — ")[0]
+        hit = match_query_topic_visualization(asked, class_level=class_level)
         if not hit and topic_key:
             hit = match_query_topic_visualization(topic_key, class_level=class_level)
-        if not hit:
-            hit = build_fallback_math_lesson(query, class_level=class_level)
         if not hit:
             return None
         # Same as free Q&A: open rhombus/square/… (and seed numbers) from the step text,
@@ -95,3 +96,30 @@ def _math_panel(query: str, class_level: str, subject_name: str, topic_key: str 
     except Exception as exc:
         logger.warning("[LESSON] math interactive failed: %s", exc)
         return None
+
+
+def drop_unmatched_interactives(plan: dict, topic_title: str, class_level: str, subject_name: str) -> dict:
+    """Remove a step's lab or visual when nothing in the catalog fits it.
+
+    The tutor says "use the math visual on your screen" for any step that has one, so it must
+    go from the step itself, not only fail to open. The saved plan is left as it is: a visual
+    added to the catalog later shows up by itself.
+    """
+    steps = []
+    for st in plan.get("steps") or []:
+        want = st.get("interactive")
+        if want:
+            # The words the tutor sends when it opens the panel (currentInteractive in topic-lesson.ts).
+            parts = [str(p or "").strip() for p in (want.get("query"), st.get("title"), topic_title)]
+            found = resolve_lesson_interactive(
+                kind=want.get("kind") or "",
+                query=" — ".join(dict.fromkeys(p for p in parts if p)),
+                class_level=class_level,
+                subject_name=subject_name,
+                experiment_type=want.get("experimentType"),
+                topic_key=want.get("topicKey"),
+            )
+            if not any(found.values()):
+                st = {k: v for k, v in st.items() if k != "interactive"}
+        steps.append(st)
+    return {**plan, "steps": steps}

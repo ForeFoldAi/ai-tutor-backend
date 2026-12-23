@@ -474,7 +474,9 @@ register("fraction_bar", lambda p, c: _fraction_bar(p, c.band), 2, 8, grounded=(
 
 
 def _numbers_in(text: str) -> set[str]:
-    return {m.lstrip("+") for m in re.findall(r"[-+]?\d+(?:\.\d+)?", text or "")}
+    # "13,520" is 13520: large numbers were refused as "not in the step" because of their commas.
+    plain = re.sub(r"(?<=\d),(?=\d{2,3}(?:,\d{2,3})*(?!\d))", "", text or "")
+    return {m.lstrip("+") for t in (text or "", plain) for m in re.findall(r"[-+]?\d+(?:\.\d+)?", t)}
 
 
 def _grounded(params: dict, keys: tuple[str, ...], step_text: str) -> bool:
@@ -618,6 +620,11 @@ from app.services import lesson_scene_science as _lesson_scene_science  # noqa: 
 from app.services import lesson_scene_more as _lesson_scene_more  # noqa: E402,F401
 from app.services import lesson_scene_science_more as _lesson_scene_science_more  # noqa: E402,F401
 from app.services import lesson_scene_figures as _lesson_scene_figures  # noqa: E402,F401
+from app.services import lesson_scene_solve as _lesson_scene_solve  # noqa: E402,F401
+from app.services import lesson_scene_explore as _lesson_scene_explore  # noqa: E402,F401
+
+# Pictures made only of the step's words. A picture the student can change replaces them.
+WORD_TEMPLATES = frozenset({"process_steps", "sort_groups", "compare_two", "parts_walkthrough"})
 
 PLANNER_SCENE_GUIDE = planner_scene_guide()
 TITLES = {name: t.title for name, t in TEMPLATES.items()}

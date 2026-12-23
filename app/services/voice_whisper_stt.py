@@ -237,7 +237,7 @@ def _transcribe_sync(
             if prob is not None:
                 logprobs.append(float(prob))
         text = postprocess_voice_transcript(" ".join(kept).strip(), subject_name=subject_name)
-        if text and not is_meaningful_voice_transcript(text):
+        if text and not is_meaningful_voice_transcript(text, answering=(prompt or "").rstrip(" .").endswith("?")):
             logger.debug("Whisper STT: rejected junk transcript %r", text[:80])
             text = ""
         confidence = sum(logprobs) / len(logprobs) if logprobs else -0.5

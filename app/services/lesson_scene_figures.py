@@ -97,6 +97,8 @@ def _bar_model(p: dict, c: SceneCtx) -> dict:
         vals = [_num(x.get("value"), "part value") for x in raw]
         total = _num(p.get("total"), "total")
         tlabel = _label(p["total_label"], "total label", c) if p.get("total_label") else "total"
+        if total is not None and None not in vals and sum(vals) == total:
+            total = None  # nothing left to find: show how the parts make the total
         unknown = [i for i, v in enumerate(vals) if v is None] + (["total"] if total is None else [])
         if len(unknown) != 1:
             raise SceneError("exactly one of the parts or the total must be '?'")

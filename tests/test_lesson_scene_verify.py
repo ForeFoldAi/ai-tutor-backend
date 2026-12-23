@@ -10,6 +10,22 @@ from test_lesson_scene_all import GOOD, TEXT
 
 # A realistic tutor step for every good case: every one must pass every check.
 STEP = {
+    "toggle_lockers": "There are 100 people and 100 lockers. Person 2 toggles every 2nd locker.",
+    "factor_pairs": "The factors of 36 pair up, but 6 pairs with itself.",
+    "square_tiles": "Add the first 5 odd numbers: 1 + 3 + 5 + 7 + 9 = 25, a square number.",
+    "last_digit": "37 ends in 7. 7 × 7 = 49, so the square of 37 ends in 9.",
+    "square_between": "Is 42 a square number? 42 is between 36 and 49, so it is not a perfect square.",
+    "repeated_percent": "A village has 6250 people. It grows by 8% every year. After 2 years there are 7290.",
+    "mean_level": "Ashok's marks are 20, 11, 21, 25, 23. The mean is 100 ÷ 5 = 20.",
+    "diagonal_shapes": "Both diagonals are 8 cm and cross at right angles, so the shape is a square.",
+    "scale_shape": "Similar shapes have the same shape but different sizes.",
+    "power_ladder": "2^-2 has a negative power. Divide by 2 each time: 2^1 = 2, 2^0 = 1, 2^-1 = 1/2.",
+    "solve_equation": "Solve 7(x + 7) = 4(3x + 6). Open the brackets: 7x + 49 = 12x + 24. So 25 = 5x and x = 5.",
+    "percent_change": "Rehana got a 24% discount and paid ₹380. The marked price was ₹500.",
+    "round_number": "Round 2,346 to the nearest hundred. It is closer to 2,300 than to 2,400.",
+    "standard_form": "The distance is 149,600,000 km. In standard form it is 1.496 × 10⁸.",
+    "recurring_decimal": "0.444... is a recurring decimal. It equals 4/9.",
+    "compare_numbers": "9,990 is not bigger than 49,014. The second has a digit in the ten thousands place.",
     "process_steps": TEXT, "sort_groups": TEXT, "compare_two": TEXT, "parts_walkthrough": TEXT,
     "measure_compare": TEXT, "position_words": TEXT,
     "bar_chart": TEXT + " The mean is 7 and the total is 21.",
