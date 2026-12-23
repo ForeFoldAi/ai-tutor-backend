@@ -3,6 +3,10 @@
 #
 # pip install -r requirements-voice-protection.txt
 #
+# speechbrain needs torchaudio. Unpinned, pip takes the newest one, which replaces torch 2.10 and
+# breaks torchvision and Silero VAD. Keep these the same as torch in requirements-docker.txt.
+torch==2.10.0
+torchaudio==2.10.0
 speechbrain>=1.0.0
 pyrnnoise>=0.4.0
 av>=14.0.0
