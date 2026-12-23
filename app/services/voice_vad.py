@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import threading
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -69,12 +71,7 @@ def _get_silero() -> tuple[Any, Any] | None:
         try:
             import torch
 
-            model, utils = torch.hub.load(
-                repo_or_dir="snakers4/silero-vad",
-                model="silero_vad",
-                trust_repo=True,
-                onnx=False,
-            )
+            model, utils = _load_silero(torch)
             model.eval()
             _model = model
             _utils = utils
@@ -84,6 +81,21 @@ def _get_silero() -> tuple[Any, Any] | None:
             _model_error = str(exc)
             logger.warning("Silero VAD unavailable (%s) — using energy heuristic", exc)
             return None
+
+
+def _load_silero(torch: Any) -> tuple[Any, Any]:
+    """Prefer the copy baked into the image; GitHub hub is the local-dev fallback."""
+    local = (os.environ.get("SILERO_VAD_DIR") or "").strip()
+    if local and (Path(local) / "hubconf.py").is_file():
+        return torch.hub.load(local, model="silero_vad", source="local", onnx=False)
+    # skip_validation: torch.hub's fork check hits api.github.com and 403s on shared IPs.
+    return torch.hub.load(
+        repo_or_dir="snakers4/silero-vad",
+        model="silero_vad",
+        trust_repo=True,
+        onnx=False,
+        skip_validation=True,
+    )
 
 
 def _decode_audio_bytes(audio_bytes: bytes) -> np.ndarray:
