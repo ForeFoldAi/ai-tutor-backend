@@ -76,8 +76,16 @@ RUN pip install --upgrade pip \
     && pip install -r requirements-lesson-planner.txt \
     && pip install -r requirements-voice-protection.txt
 
-# Bake Silero VAD into the image so production cold-start does not need torch.hub network.
-RUN python -c "import torch; torch.hub.load('snakers4/silero-vad', model='silero_vad', trust_repo=True, onnx=False)"
+# Bake Silero VAD into the image so production cold-start does not need the network.
+# Download the zip from github.com: torch.hub.load('snakers4/...') first calls api.github.com,
+# and that unauthenticated check 403s on shared builder IPs (then KeyError: Authorization).
+ENV SILERO_VAD_DIR=/opt/silero-vad
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
+      -o /tmp/silero-vad.zip \
+      "https://github.com/snakers4/silero-vad/archive/refs/heads/master.zip" \
+    && python -c "import os, shutil, zipfile; from pathlib import Path; zipfile.ZipFile('/tmp/silero-vad.zip').extractall('/tmp/silero-vad-src'); src = next(Path('/tmp/silero-vad-src').iterdir()); shutil.rmtree('/opt/silero-vad', ignore_errors=True); shutil.move(str(src), '/opt/silero-vad'); os.remove('/tmp/silero-vad.zip'); shutil.rmtree('/tmp/silero-vad-src')" \
+    && python -c "import torch; model, _ = torch.hub.load('/opt/silero-vad', model='silero_vad', source='local', onnx=False); model.eval()" \
+    && test -f /opt/silero-vad/hubconf.py
 
 # Bake the voice STT model (must match WHISPER_MODEL) so the first student turn never downloads it.
 ARG WHISPER_MODEL=base.en
