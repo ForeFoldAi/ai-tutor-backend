@@ -79,10 +79,14 @@ RUN pip install --upgrade pip \
 # Bake Silero VAD into the image so production cold-start does not need the network.
 # Download the zip from github.com: torch.hub.load('snakers4/...') first calls api.github.com,
 # and that unauthenticated check 403s on shared builder IPs (then KeyError: Authorization).
+# Fixed release (not master), so a change upstream cannot break this build.
+ARG SILERO_VAD_VERSION=6.3
+ARG SILERO_VAD_SHA256=fc13285a4b0f763609cc7743650f132dcec97a61f0028018f36984c6b0507222
 ENV SILERO_VAD_DIR=/opt/silero-vad
 RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
       -o /tmp/silero-vad.zip \
-      "https://github.com/snakers4/silero-vad/archive/refs/heads/master.zip" \
+      "https://github.com/snakers4/silero-vad/archive/refs/tags/v${SILERO_VAD_VERSION}.zip" \
+    && echo "${SILERO_VAD_SHA256}  /tmp/silero-vad.zip" | sha256sum -c - \
     && python -c "import os, shutil, zipfile; from pathlib import Path; zipfile.ZipFile('/tmp/silero-vad.zip').extractall('/tmp/silero-vad-src'); src = next(Path('/tmp/silero-vad-src').iterdir()); shutil.rmtree('/opt/silero-vad', ignore_errors=True); shutil.move(str(src), '/opt/silero-vad'); os.remove('/tmp/silero-vad.zip'); shutil.rmtree('/tmp/silero-vad-src')" \
     && python -c "import torch; model, _ = torch.hub.load('/opt/silero-vad', model='silero_vad', source='local', onnx=False); model.eval()" \
     && test -f /opt/silero-vad/hubconf.py
