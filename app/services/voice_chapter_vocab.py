@@ -200,8 +200,23 @@ _OVERVIEW = re.compile(
 )
 
 
+# "summary of all topics", "chapter summary pls", "sumarize the chaptr"
+_SUMMARY = r"(?:sum+[ae]?r+(?:y|i[sz]e)|overview|recap|gist)"
+_WHOLE_CHAPTER = r"(?:chapters?|chaptr|chapt|chptr|chap|topics|topcs)"
+_CHAPTER_SUMMARY = re.compile(
+    rf"\b{_SUMMARY}\b.{{0,60}}\b{_WHOLE_CHAPTER}\b|\b{_WHOLE_CHAPTER}\b.{{0,30}}\b{_SUMMARY}\b|"
+    r"\bbrief\s+(?:of|about|on)\b.{0,30}\b(?:chapter|topics)\b",
+    re.I,
+)
+
+
+def is_chapter_summary_request(text: str) -> bool:
+    """Wants the topics summed up, not only their names."""
+    return bool(_CHAPTER_SUMMARY.search(text or ""))
+
+
 def is_chapter_overview_request(text: str) -> bool:
-    return bool(_OVERVIEW.search(text or ""))
+    return bool(_OVERVIEW.search(text or "")) or is_chapter_summary_request(text)
 
 
 def is_whole_chapter_explain(text: str) -> bool:

@@ -84,6 +84,10 @@ def is_chapter_topics_list_query(query: str) -> bool:
     q = (query or "").strip()
     if not q or is_topics_left_query(q):
         return False
+    from app.services.voice_chapter_vocab import is_chapter_summary_request
+
+    if is_chapter_summary_request(q):  # "summary of the topics in this chapter" wants more than names
+        return False
     return bool(_TOPICS_LIST_RE.search(q))
 
 
@@ -1288,8 +1292,13 @@ def format_chapter_topics_list_answer(
     *,
     chapter_label: str = "this chapter",
     spoken: bool = False,
+    summaries: dict[int, str] | None = None,
 ) -> str:
-    """Full topic inventory for text chat (bullets) or voice (spoken numbering)."""
+    """Full topic inventory for text chat (bullets) or voice (spoken numbering).
+
+    ``summaries`` (topic index -> sentence) turns it into a summary of every topic.
+    """
+    summaries = summaries or {}
     clean = [t for t in (topics or []) if (t.get("title") or "").strip()]
     n = len(clean)
     if n == 0:
@@ -1316,7 +1325,9 @@ def format_chapter_topics_list_answer(
         for i, t in enumerate(clean[:25], start=1):
             subs = _sub_titles(t)
             line = f"Topic {i}: {_label(t)}."
-            if subs:
+            if summaries.get(i - 1):
+                line += f" {summaries[i - 1]}"
+            elif subs:
                 line += " It covers " + ", ".join(subs[:-1]) + (" and " if len(subs) > 1 else "") + subs[-1] + "."
             parts.append(line)
         if n > 25:
@@ -1326,7 +1337,10 @@ def format_chapter_topics_list_answer(
 
     lines = [f"**Topics in {chapter_label}** ({n}):", ""]
     for i, t in enumerate(clean[:40], start=1):
-        lines.append(f"{i}. {_label(t)}")
+        if summaries.get(i - 1):
+            lines.append(f"{i}. **{_label(t)}**: {summaries[i - 1]}")
+            continue
+        lines.append(f"{i}. **{_label(t)}**" if summaries else f"{i}. {_label(t)}")
         for sub in _sub_titles(t):
             lines.append(f"   - {sub}")
     if n > 40:
@@ -1405,8 +1419,13 @@ def try_chapter_topics_list_reply(
     spoken: bool = False,
 ) -> str | None:
     """If the student asks for the chapter topic list, return a ready inventory answer."""
-    if not is_chapter_topics_list_query(query):
+    from app.services.voice_chapter_vocab import is_chapter_summary_request
+
+    # "in detail" is the walkthrough, which teaches a few topics at a time.
+    summary = is_chapter_summary_request(query) and not re.search(r"\bdetail", query, re.I)
+    if not summary and not is_chapter_topics_list_query(query):
         return None
+    summaries: dict[int, str] = {}
     topics: list[dict[str, str]] = []
     label = chapter or "this chapter"
     if chapter_ids:
@@ -1424,11 +1443,28 @@ def try_chapter_topics_list_reply(
                 subject_name=subject_name or meta.get("subject_name") or "",
                 chapter_name=label,
             )
+            if summary and len(topics) > 1:
+                from app.services.chapter_topic_summary import topic_summaries
+
+                level = class_level or meta.get("class_level") or ""
+                subject = subject_name or meta.get("subject_name") or ""
+                chunks = _load_chapter_chunks(
+                    chapter_id=chapter_id,
+                    board=board or meta.get("board") or "",
+                    class_level=level,
+                    subject_name=subject,
+                    chapter_name=label,
+                )
+                summaries = topic_summaries(
+                    topics, chunks, chapter_id=chapter_id, class_level=level, subject_name=subject
+                )
+    if summary and len(topics) < 2:
+        return None  # one story or lesson: the walkthrough sums it up better than a list of one
     if not topics:
         topics = topics_from_retrieved_docs(docs, chapter_name=label)
     if not topics:
         return None
-    return format_chapter_topics_list_answer(topics, chapter_label=label, spoken=spoken)
+    return format_chapter_topics_list_answer(topics, chapter_label=label, spoken=spoken, summaries=summaries)
 
 
 def chapter_toc_context_block(
