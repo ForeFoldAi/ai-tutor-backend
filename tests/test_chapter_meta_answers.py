@@ -191,3 +191,76 @@ def test_chapter_meta_prompt_override_forbids_quiz_menu():
     lst = _chapter_meta_prompt_override("What topics are present in this chapter?")
     assert lst is not None
     assert "list" in lst["instruction"].lower() or "EVERY" in lst["instruction"]
+
+
+def test_topic_summary_wording_gets_a_walkthrough_not_bare_names():
+    from app.modules.student_learning.topic_progress import is_chapter_topics_list_query
+
+    for q in (
+        "Can you summarize the chapters topics present under this chapter?",
+        "give me a summary of all topics",
+        "summary of the topics in this chapter",
+        "sumarize the chaptr plz",
+        "chapter summary pls",
+    ):
+        assert is_chapter_overview_request(q), q
+        assert not is_chapter_topics_list_query(q), q
+    assert is_chapter_topics_list_query("what topics are present in this chapter?")
+    assert not is_chapter_overview_request("what is urbanisation?")
+
+
+def test_maths_chapter_summary_keeps_the_walkthrough_instructions():
+    from app.services.chat_service.prompts import _build_chat_messages
+
+    for level in ("CLASS_5", "CLASS_8", "CLASS_10"):
+        messages = _build_chat_messages(
+            "Can you summarize the chapters topics present under this chapter?",
+            "CHAPTER TOPICS: 1. A 2. B",
+            class_level=level,
+            subject_name="Mathematics",
+        )
+        text = " ".join(str(m["content"]) for m in messages)
+        assert "Write the full ordered chapter walkthrough now (every topic)" in text, level
+
+
+def test_summary_request_covers_every_topic_even_without_ai(monkeypatch):
+    """Live 2026-12-26: "Values and Dispositions" has 7 topics; the answer named 2 of them."""
+    from types import SimpleNamespace
+
+    import app.modules.student_learning.topic_progress as tp
+    import app.services.chapter_topic_summary as cts
+
+    topics = [{"key": f"t{i}", "title": f"Story {i}", "page": i} for i in range(7)]
+    chunks = [SimpleNamespace(page_content=f"Text of story {i}.", metadata={"page": i}) for i in range(7)]
+    monkeypatch.setattr(tp, "list_chapter_topics", lambda **k: topics)
+    monkeypatch.setattr(tp, "_load_chapter_chunks", lambda **k: chunks)
+    monkeypatch.setattr(tp, "resolve_chapter_meta_from_upload", lambda db, cid: {})
+    cts._cache.clear()
+
+    def ask(q="Can you summarize the chapters topics present under this chapter?", **k):
+        return tp.try_chapter_topics_list_reply(object(), query=q, chapter_ids=["753"], chapter="Values", **k)
+
+    def down(*a, **k):
+        raise RuntimeError("no quota")
+
+    monkeypatch.setattr("app.services.llm_client.complete_sync", down)
+    assert all(f"{i + 1}. Story {i}" in ask() for i in range(7))
+
+    # Topic 3 left out by the AI: still listed.
+    lines = "\n".join(f"{i}| About story {i - 1}." for i in range(1, 8) if i != 3)
+    monkeypatch.setattr("app.services.llm_client.complete_sync", lambda *a, **k: lines)
+    text = ask()
+    assert "1. **Story 0**: About story 0." in text
+    assert "3. **Story 2**" in text
+    assert "7. **Story 6**: About story 6." in text
+    assert "Topic 7: Story 6. About story 6." in ask(spoken=True)
+    assert ask("explain the whole chapter") is None
+    assert ask("give a detailed summary of the chapter") is None
+    assert "About" not in ask("list the topics")
+
+
+def test_summary_text_budget_goes_to_long_topics():
+    from app.services.chapter_topic_summary import _shares
+
+    assert _shares([100, 5000, 9000], 6100) == [100, 3000, 3000]
+    assert _shares([10, 20], 1000) == [10, 20]

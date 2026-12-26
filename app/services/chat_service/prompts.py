@@ -1512,6 +1512,7 @@ def _build_chat_messages(
         _struggle_simplify_prompt_override,
     )
 
+    chapter_meta: dict[str, str] | None = None
     continue_offer = _continue_offer_prompt_override(q, conversation_history)
     if continue_offer:
         instruction = continue_offer["instruction"]
@@ -1541,24 +1542,26 @@ def _build_chat_messages(
     elementary_math = math_format == "elementary"
     concept_math = math_format in ("elementary", "middle", "secondary")
 
-    (
-        instruction,
-        length_policy,
-        interaction_policy,
-        explanation_structure,
-        user_closing,
-    ) = _apply_mathematics_prompt_overrides(
-        subject_name=subject_name,
-        answer_type=answer_type,
-        heading_scope=heading_scope,
-        class_level=class_level,
-        question_type=qtype,
-        instruction=instruction,
-        length_policy=length_policy,
-        interaction_policy=interaction_policy,
-        explanation_structure=explanation_structure,
-        user_closing=user_closing,
-    )
+    # A topic list or chapter walkthrough is not a maths answer: the maths format cut it to two topics.
+    if not chapter_meta:
+        (
+            instruction,
+            length_policy,
+            interaction_policy,
+            explanation_structure,
+            user_closing,
+        ) = _apply_mathematics_prompt_overrides(
+            subject_name=subject_name,
+            answer_type=answer_type,
+            heading_scope=heading_scope,
+            class_level=class_level,
+            question_type=qtype,
+            instruction=instruction,
+            length_policy=length_policy,
+            interaction_policy=interaction_policy,
+            explanation_structure=explanation_structure,
+            user_closing=user_closing,
+        )
 
     from app.services.math_lesson.service import (
         get_visualization_appendix_prompt,
