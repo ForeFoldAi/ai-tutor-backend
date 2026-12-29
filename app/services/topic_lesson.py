@@ -128,35 +128,54 @@ def _fold(word: str) -> str:
     return _stem(once) if once != word else once
 
 
+def _root(word: str) -> str:
+    """_fold without -ed / -ing, so "how lenses form images" finds "image formed"."""
+    folded = _fold(word)
+    return re.sub(r"(?:ed|ing)$", "", folded) if len(folded) > 5 else folded
+
+
 # Words of the request itself, found in every topic's text: "I want to give the answer for…" opened
 # topic 1 because the text also had "want" and "give" (live test 2026-12-23).
 _ASK_WORDS = frozenset(
     "want wants like need give gives tell say said know ans answer answers question questions show find "
-    "get got try some one more about also here this that have has was were you your our can could would".split()
+    "get got try some one more about also here this that have has was were you your our can could would "
+    # Everyday words: "what should I eat today?" opened "TO MY GRANDSON" (2026-12-29).
+    "should will shall may might must did done doing dont didnt cant wont am im ive let lets please help "
+    "today tomorrow yesterday now later time day morning evening night who whom whose when where which "
+    "eat play go going come came make made mean means meaning homework study studying learn learning teach "
+    "good bad nice new old much many thing things something anything people person there they them he she him her "
+    "best favourite favorite really very just then than not no yes ok okay first last don won win match game work works use used colour color".split()
 )
+# A long topic uses most ordinary words once; one it teaches keeps coming back.
+_LONG_TOPIC_WORDS = 300
+_TAUGHT_COUNT = 3
 
 
 def match_topic_by_content(ref: str, titles: list[str], texts: list[str]) -> int | None:
     """0-based topic whose title or text best covers a question ("what is urbanisation?").
 
     Lesson mode only: the student has switched to lessons, so an ordinary question opens the
-    topic that teaches it. A word in the title counts more than one in the text, and at least
-    half of the question's words must appear in the winning topic.
+    topic that teaches it. A word in the title counts more than one in the text. Nearly all of the
+    question's words must be in the topic, and one must be in its title or keep coming back:
+    otherwise None, and the chat answers the question ("who is the prime minister?").
     """
-    want = {_fold(w) for w in _words(ref) - _ASK_WORDS}
+    want = {_root(w) for w in _words(ref) - _ASK_WORDS}
     if not want or not titles:
         return None
-    need = max(1, -(-len(want) // 2))
+    need = len(want) if len(want) <= 3 else -(-len(want) * 3 // 4)
     best: tuple[float, int] | None = None
     for i, title in enumerate(titles):
-        in_title = {_fold(w) for w in _words(title)}
-        body = [_fold(w) for w in re.findall(r"[a-z0-9]+", (texts[i] if i < len(texts) else "").lower())]
+        in_title = {_root(w) for w in _words(title)}
+        body = [_root(w) for w in re.findall(r"[a-z0-9]+", (texts[i] if i < len(texts) else "").lower())]
         counts: dict[str, int] = {}
         for w in body:
             if w in want:
                 counts[w] = counts.get(w, 0) + 1
         hit = {w for w in want if w in in_title or counts.get(w)}
         if len(hit) < need:
+            continue
+        taught = _TAUGHT_COUNT if len(body) > _LONG_TOPIC_WORDS else 1
+        if not (want & in_title) and max(counts.values(), default=0) < taught:
             continue
         score = sum(3.0 if w in in_title else 0.0 for w in want)
         score += sum(min(c, 10) / 10 + 1 for c in counts.values())

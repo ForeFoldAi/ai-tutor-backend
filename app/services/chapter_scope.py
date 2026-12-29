@@ -85,7 +85,11 @@ _CURRENT_LESSON_QUERY_RE = re.compile(
 )
 
 _SKIP_TOPIC_SCOPE_RE = re.compile(
-    r"^(hi|hello|hey|hii|thanks|thank you|yes|yeah|yep|no|ok|okay|sure|"
+    r"^(hi|hello|hey|hii|"
+    # A friendly aside, not a topic: "tell me a joke" got "That's not in this book".
+    r"(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?tell\s+(?:me\s+|us\s+)?(?:a|one|another|some)\s+(?:\w+\s+)?(?:jokes?|riddles?)|"
+    r"i(?:'?m|\s+am)\s+(?:\w+\s+)?(?:bored|tired|sleepy|sad|hungry|happy|nervous|stressed)|"
+    r"thanks|thank you|yes|yeah|yep|no|ok|okay|sure|"
     r"continue|go on|tell me more|explain more|simplify|summarize|summarise|"
     r"i\s+(?:did\s+not|don'?t)\s+understand|i\s+am\s+confused|"
     # Uncertainty responses ("I don't know") carry no topic content, same

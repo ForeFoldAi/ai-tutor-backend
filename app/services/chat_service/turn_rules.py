@@ -201,6 +201,9 @@ def asks_for_experiment(query: str) -> bool:
     return bool(_EXPERIMENT_RE.search(query or ""))
 
 
+_JOKE_RE = re.compile(r"\b(?:tell|say|know)\b.{0,25}\b(?:jokes?|riddles?)\b", re.I)
+
+
 def build_turn_rules(
     query: str,
     *,
@@ -230,6 +233,12 @@ def build_turn_rules(
             "- STUDENT'S OWN QUESTION: the student posed their own multiple-choice or true/false question. "
             "Answer it directly: name the correct option (or True/False) and give a one-line reason. "
             "Do not start a new quiz and do not grade the student."
+        )
+    if _JOKE_RE.search(query or "") and len(query.split()) <= 10:
+        lines.append(
+            "- FRIENDLY BREAK (overrides the chapter-only rules for this reply): tell ONE short, clean, "
+            "school-friendly joke or riddle, then one short line inviting the student back to the lesson. "
+            "Do not say it is not in the chapter. No headings, no bullets, no chapter summary."
         )
     if is_cite_request(query):
         lines.append(

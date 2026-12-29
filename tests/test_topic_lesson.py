@@ -687,6 +687,20 @@ def test_filler_words_do_not_open_a_topic():
     assert match_topic_by_content("I want to know about signs", ["Is This a Multiple Of?"], texts) == 0
 
 
+def test_everyday_questions_do_not_open_a_lesson():
+    """Learning mode 2026-12-29: these opened lessons such as "TO MY GRANDSON"."""
+    from app.services.topic_lesson import match_topic_by_content
+
+    titles = ["To My Grandson", "Don't Quit"]
+    filler = "In those days people of India had to go on and the minister came one day with time to eat. " + "word " * 400
+    texts = [filler, "Rest if you must, but don't quit. " + "word " * 400]
+    for q in (
+        "who is the prime minister of india?", "what should I eat today?", "what time is it?",
+        "who won the match yesterday?", "can you help me with my homework?", "I don't want to study now",
+    ):
+        assert match_topic_by_content(q, titles, texts) is None, q
+
+
 def test_match_topic_by_content_folds_lens_and_lenses_together():
     """Live voice test 2026-12-21: "lenses" stemmed to "lens" but the title's "Lens" to "len"."""
     from app.services.topic_lesson import match_topic_by_content
@@ -748,3 +762,10 @@ def test_add_scenes_asks_again_when_no_pictures_and_reports_unreadable_replies()
     # Cut off mid-JSON: not saved as "done", so it is tried again later.
     n, notes = run('{"scenes": [{"step": 1, "scene": {"templ')
     assert n == 2 and notes == ["scene pass failed: unreadable reply"]
+
+
+def test_a_joke_is_allowed():
+    from app.services.chat_service.turn_rules import build_turn_rules
+
+    assert "FRIENDLY BREAK" in build_turn_rules("can you tell me a joke?")
+    assert "FRIENDLY BREAK" not in build_turn_rules("what is a covalent bond?")
