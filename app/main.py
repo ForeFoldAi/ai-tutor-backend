@@ -808,6 +808,8 @@ class TopicLessonGradeRequest(BaseModel):
     # A check question: one expected answer. A test question / explain-back: several points.
     expected: str = ""
     points: list[str] | None = None
+    # What the step taught, so an answer that goes against it is caught.
+    lesson: str = ""
 
 
 @app.post("/auth/topic-lesson/grade")
@@ -816,14 +818,38 @@ async def topic_lesson_grade(
     _current_user: Annotated[User, Depends(get_current_user)],
 ):
     """Grade a lesson answer: {"grade": ...} for a check, {"covered": [indexes]} for points."""
-    from app.services.topic_lesson import grade_check, grade_points
+    from app.services.topic_lesson import grade_answer, grade_points
 
     answer = (req.answer or "")[:2000]
     if req.points:
         points = [p[:300] for p in req.points[:8]]
         covered, not_answer = await grade_points(req.question[:500], points, answer)
         return {"covered": covered, "not_answer": not_answer}
-    return {"grade": await grade_check(req.question[:500], req.expected[:500], answer)}
+    grade, why = await grade_answer(req.question[:500], req.expected[:500], answer, req.lesson[:2500])
+    return {"grade": grade, "why": why}
+
+
+class TopicLessonAgainRequest(BaseModel):
+    question: str
+    expected: str = ""
+    answer: str = ""
+    lesson: str = ""
+    class_level: str = ""
+
+
+@app.post("/auth/topic-lesson/again")
+async def topic_lesson_again(
+    req: TopicLessonAgainRequest,
+    _current_user: Annotated[User, Depends(get_current_user)],
+):
+    """After two wrong answers: the idea taught another way with a new question ({} when none)."""
+    from app.services.topic_lesson import teach_again
+
+    m = re.search(r"\d+", req.class_level or "")
+    got = await teach_again(
+        f"Class {m.group(0) if m else 8}", req.lesson[:2500], req.question[:500], req.expected[:500], req.answer[:500]
+    )
+    return got or {}
 
 
 class TopicLessonInteractiveRequest(BaseModel):

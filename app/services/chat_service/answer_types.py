@@ -566,9 +566,9 @@ _ANSWER_INSTRUCTIONS: dict[str, str] = {
         "Give a clear, direct answer in flowing prose. "
         "Start with the definition in the opening sentence (e.g. 'Weather is…') — "
         "never put the topic alone on a line in **bold**. "
-        "Write one short paragraph (3–4 complete sentences) that weaves in the key chapter idea "
-        "(e.g. troposphere) inside the paragraph, not as a broken bullet fragment. "
-        "Then add exactly 2 short bullet points with related facts. "
+        "Then explain the reason in small joined steps, and finish with one example worked to the end. "
+        "Short paragraphs; bullets only when the student asked for a list. "
+        "Do not add side facts the question did not ask for. "
         "Every sentence must be complete — do not break words or clauses across lines. "
         "Do NOT use section headers (**Topic**, **Key Points**, etc.)."
     ),

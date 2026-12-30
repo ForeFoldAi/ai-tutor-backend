@@ -699,6 +699,13 @@ def seconds_until_available(feature: str) -> float:
     return min((key_pool.seconds_until_ready(base, k) for k in llm_key_pool_for(feature)), default=0.0)
 
 
+def _limit_scope(feature: str) -> str:
+    """Whose rate limit a call counts against. Groq limits each model on its own, so the lesson
+    editor running out must not park the keys students' chats use."""
+    base = llm_base_url_for(feature)
+    return f"{base}#{llm_model_for(feature)}" if feature == "lesson_clarity" else base
+
+
 def complete_sync(
     messages: list[dict[str, Any]],
     *,
@@ -718,13 +725,14 @@ def complete_sync(
     )
 
     pool = llm_key_pool_for(feature)
+    scope = _limit_scope(feature)
     attempts = _max_attempts(feature)
     if attempts > 1:
         attempts = max(attempts, len(pool) + 1)  # every key gets a try
     for attempt in range(attempts):
-        key = key_pool.ordered(llm_base_url_for(feature), pool)[0] if pool else llm_api_key_for(feature)
+        key = key_pool.ordered(scope, pool)[0] if pool else llm_api_key_for(feature)
         with _sync_gate:
-            _pace_sync(llm_base_url_for(feature))
+            _pace_sync(scope)
             resp = _sync_client.post(
                 _chat_url(feature),
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -738,19 +746,19 @@ def complete_sync(
             return _content_from_response(data)
         wait = _retry_wait_sec(resp, attempt)
         if key:
-            key_pool.cool(llm_base_url_for(feature), key, wait)
+            key_pool.cool(scope, key, wait)
         other_ready = any(
-            not key_pool.is_cooling(llm_base_url_for(feature), k) for k in pool if k != key
+            not key_pool.is_cooling(scope, k) for k in pool if k != key
         )
         if other_ready:
             wait = 0.0  # another key is free: switch immediately, no pacing cooldown
         else:
             # The key that frees up first decides the wait, not the one that failed last.
-            wait = min([wait, *(key_pool.seconds_until_ready(llm_base_url_for(feature), k) for k in pool)])
+            wait = min([wait, *(key_pool.seconds_until_ready(scope, k) for k in pool)])
             if wait > _SYNC_MAX_WAIT_SEC:
                 logger.warning("LLM sync feature=%s: every key is limited for %.0fs, giving up", feature, wait)
                 resp.raise_for_status()
-            _cool_down(wait, llm_base_url_for(feature))
+            _cool_down(wait, scope)
         if attempt + 1 >= attempts:
             resp.raise_for_status()
         logger.warning(

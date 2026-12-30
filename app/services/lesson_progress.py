@@ -18,8 +18,9 @@ STAGES: dict[str, tuple[int, int, float, str]] = {
     "writing": (10, 60, 15.0, "Writing the lesson steps"),
     "simplifying": (60, 75, 8.0, "Making the words simple"),
     "questions": (75, 83, 5.0, "Making practice questions"),
-    "pictures": (83, 94, 8.0, "Drawing pictures"),
-    "checking": (94, 99, 4.0, "Checking everything"),
+    "pictures": (83, 90, 8.0, "Drawing pictures"),
+    "checking": (90, 93, 4.0, "Checking everything"),
+    "clarity": (93, 99, 20.0, "Making every step easy to understand"),
 }
 _KEEP_SEC = 3600.0
 

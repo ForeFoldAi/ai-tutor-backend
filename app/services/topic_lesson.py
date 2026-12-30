@@ -15,12 +15,14 @@ reused for every student. Voice (Nest) and text chat both teach from it.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import os
 import re
 import threading
+import time
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -31,6 +33,7 @@ from app.services.lesson_scene_solve import auto_scene
 from app.services.lesson_scene_verify import scene_problems
 from app.services.lesson_scene_verify import verify_plan
 from app.services.lesson_worked import WORKED_PASS, add_worked, fit_worked, needs_worked
+from app.services.lesson_clarity import CLARITY_PASS, clarify_plan, clarity_failed
 from app.services.open_ask import grade_open_ask, is_open_ask
 from app.services.topic_lesson_interactive import drop_unmatched_interactives
 
@@ -1695,6 +1698,61 @@ def fit_step_figures(plan: dict, figures: dict[str, dict]) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def clear_plan(plan: dict, source: str, *, upload_id: str, topic_title: str, class_level: str, subject_name: str, complete=None, again: bool = True) -> dict:
+    """The plan with every step in its understandable wording (lesson_clarity), rewritten once per
+    saved lesson. When the AI is busy the steps done so far are kept and the rest wait for the next open."""
+    key = _plan_key(upload_id, topic_title, source)
+    if (_load(key) or {}).get("clarity_pass") == CLARITY_PASS:
+        return plan
+    with _lock_for(key):
+        hit = _load(key) or {}
+        if hit.get("clarity_pass") == CLARITY_PASS:
+            return hit.get("plan") or plan
+        if any(st.get("clear") for st in (hit.get("plan") or {}).get("steps") or []):
+            plan = hit["plan"]  # part-done earlier
+        if hit.get("clarity_pass"):  # written under older rules: do every step again
+            plan = {**plan, "steps": [{k: v for k, v in st.items() if k not in ("clear", "clear_tried")} for st in plan["steps"]]}
+        live = complete is None
+        if live:
+            from app.services.llm_client import complete_sync as complete
+        lesson_progress.stage("clarity")
+        plan, notes = clarify_plan(plan, source, class_level, subject_name, complete)
+        logger.info("[LESSON] %r clarity: %s", topic_title, notes)
+        if hit.get("plan") and any(n.startswith("clearer") for n in notes):
+            _save(key, {**hit, "plan": plan, "warnings": (hit.get("warnings") or []) + notes,
+                        "clarity_pass": 0 if clarity_failed(notes) else CLARITY_PASS})
+    if live and again and clarity_failed(notes):
+        # The AI hit its per-minute limit part-way: finish it for the next opening, not now.
+        _finish_later(key, lambda: clear_plan(plan, source, again=False, upload_id=upload_id, topic_title=topic_title,
+                                              class_level=class_level, subject_name=subject_name))
+    return plan
+
+
+_finishing: set[str] = set()
+
+
+def _finish_later(key: str, run, tries: int = 5, gap: float = 90.0) -> None:
+    with _locks_guard:
+        if key in _finishing:
+            return
+        _finishing.add(key)
+
+    def work() -> None:
+        try:
+            for _ in range(tries):
+                time.sleep(gap)
+                run()
+                if (_load(key) or {}).get("clarity_pass") == CLARITY_PASS:
+                    return
+        except Exception as exc:  # noqa: BLE001 - the next opening tries again
+            logger.warning("[LESSON] clarity could not finish: %s", exc)
+        finally:
+            with _locks_guard:
+                _finishing.discard(key)
+
+    threading.Thread(target=work, name="lesson-clarity", daemon=True).start()
+
+
 def _topic_source(
     topics: list[dict], titles: list[str], i: int, chunks: list[Any], outline: dict | None
 ) -> tuple[str, list[int]] | None:
@@ -1800,6 +1858,10 @@ def build_topic_lesson(
         return None
     if warnings:
         logger.info("[LESSON] %r plan warnings: %s", titles[topic_index], warnings[:5])
+    plan = clear_plan(
+        plan, source, upload_id=str(cid), topic_title=titles[topic_index],
+        class_level=class_level, subject_name=subject_name, complete=complete,
+    )
     plan = fit_worked(fit_step_figures(plan, figures), subject_name)
     plan = drop_unmatched_interactives(plan, titles[topic_index], class_level, subject_name)
     return {
@@ -1901,13 +1963,19 @@ def point_covered(point: str, answer: str) -> bool:
 
 _GRADES = ("PARTIALLY_CORRECT", "NOT_AN_ANSWER", "INCORRECT", "CORRECT")
 
-_CHECK_SYSTEM = (
-    "A school student answered a quick check question right after a lesson. Grade by meaning, not wording: "
-    "CORRECT when the reply states the key idea of the expected answer, even in a few simple words (do not require "
-    "every detail or the exact terms); PARTIALLY_CORRECT when it gets only part of the idea; INCORRECT when it is a "
-    "real attempt that is wrong; NOT_AN_ANSWER when the student is not answering (a new question, a request, a remark "
-    'about something else). JSON only: {"grade":"..."}'
-)
+_CHECK_SYSTEM = """You check a school student's answer to a question asked right after a short lesson.
+Work in this order:
+1. says: what the student's words claim, in a few words.
+2. conflict: true when that claim goes against the lesson or the expected answer (opens / closes, more / less, all / some, a wrong number, name or reason), else false.
+3. grade:
+- INCORRECT: a real try that is wrong. Whenever conflict is true, the grade is INCORRECT, even if many words match the expected answer.
+- CORRECT: it gives the key idea of the expected answer and is true in the lesson. Simple or broken English, short words and spelling slips are fine. Do not ask for every detail. A true answer to the question that the lesson supports is also CORRECT, even if worded differently from the expected answer.
+- PARTIALLY_CORRECT: true, but a needed part of the idea is missing.
+- NOT_AN_ANSWER: a new question, a request or a remark, not a try at this question.
+The same words as the expected answer do not make it right: judge what the student is claiming.
+4. why: only when INCORRECT, else "". One sentence of at most 22 easy words, said to the student ("You ..."): name the exact slip in their thinking, using the lesson. Never say the expected answer, only what went wrong. No words like parity or partially. "Your answer is wrong" is useless.
+JSON only: {"says":"...","conflict":true or false,"grade":"...","why":"..."}"""
+
 _POINTS_SYSTEM = (
     "A school student answered a question. For each numbered point, decide if the answer states that idea, in any "
     "words. Be fair but do not give credit for a point the answer does not contain. "
@@ -1917,31 +1985,148 @@ _POINTS_SYSTEM = (
 )
 
 
-async def grade_check(question: str, expected: str, answer: str) -> str:
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9.]+", (text or "").lower())).strip(" .")
+
+
+async def grade_check(question: str, expected: str, answer: str, lesson: str = "") -> str:
+    """The grade alone (see grade_answer)."""
+    return (await grade_answer(question, expected, answer, lesson))[0]
+
+
+async def grade_answer(question: str, expected: str, answer: str, lesson: str = "") -> tuple[str, str]:
+    """(one of _GRADES, or UNCERTAIN when it could not be checked; what exactly went wrong, or "").
+
+    ``lesson`` is what the student was just taught: without it "Person 2 opens all lockers" passed
+    against "Toggles every 2nd locker"."""
     from app.services.llm_client import complete
 
     # "Write one expression using 1, 2, 3, 4": the saved answer is one of many right ones.
     if exact := grade_open_ask(question, answer):
-        return exact
+        return exact, ""
+    if _plain(expected) and _plain(expected) == _plain(answer):
+        return "CORRECT", ""
     note = "\nThe expected answer is only one example: any answer that fits the question is CORRECT." if is_open_ask(question) else ""
-    fallback = "CORRECT" if point_covered(expected, answer) else "INCORRECT"
+    told = f"Lesson: {lesson}\n" if lesson else ""
     try:
         raw = await complete(
             [
                 {"role": "system", "content": _CHECK_SYSTEM},
-                {"role": "user", "content": f"Question: {question}\nExpected: {expected}\nStudent: {answer}{note}"},
+                {"role": "user", "content": f"{told}Question: {question}\nExpected: {expected}\nStudent: {answer}{note}"},
             ],
             feature="chat",
-            max_tokens=200,
+            max_tokens=260,
             temperature=0.0,
             timeout=20.0,
             mode="fast",
         )
     except Exception as exc:
+        # Shared words cannot tell "opens" from "closes": say nothing about right or wrong.
         logger.warning("[LESSON] grade_check failed: %s", exc)
-        return fallback
-    raw = re.sub(r"<think>[\s\S]*?</think>", "", raw or "").upper()
-    return next((g for g in _GRADES if g in raw), fallback)
+        return "UNCERTAIN", ""
+    grade = _read_grade(raw)
+    return grade, _read_why(raw, expected, f"{lesson} {question} {answer}") if grade == "INCORRECT" else ""
+
+
+def _read_why(raw: str, expected: str, known: str) -> str:
+    """The one-line reason, only when it is safe to say: short, no new numbers, answer not given away."""
+    m = re.search(r'"why"\s*:\s*"((?:[^"\\]|\\.)*)"', re.sub(r"<think>[\s\S]*?</think>", "", raw or ""))
+    if not m:
+        return ""
+    try:
+        why = json.loads(f'"{m.group(1)}"').strip()
+    except json.JSONDecodeError:
+        return ""
+    if not 4 <= len(why.split()) <= 32 or _numbers(why) - _numbers(known):
+        return ""
+    want, said = _plain(expected), _plain(why)
+    if want and f" {want} " in f" {said} ":
+        return ""
+    key = _content_words(expected)
+    # "Person 2 toggles every 2nd locker" as the reason is the answer itself.
+    if len(key) >= 3 and len(key & _content_words(why)) / len(key) > 0.7:
+        return ""
+    return why if why[-1] in ".!?" else f"{why}."
+
+
+_TEACH_AGAIN = """A student of {level} answered twice and is still wrong. Teach this one idea again in a NEW way.
+- explain: 45 to 90 words. First find the student's mistake in your head and teach against it. Take one smaller or easier real case of the SAME idea (not a comparison with something else) and go through it completely: what we have, what happens, why, and what it shows. End with the idea in one line. Sentences of 8 to 15 everyday words joined by because and so, not a string of tiny facts. Speak to the student; no greeting, no praise, no symbols like * and #.
+- question: ONE new question, at most 25 words, on the same idea but a different case from the first question and from your example. It must have one clear right answer that follows from your explanation. The answer must not be sitting in the question.
+- answer: the right answer, at most 20 words.
+Use only facts from the lesson. For sums, list every number and count them carefully.
+Example of the way to explain: "Take the number 6 and look for numbers that multiply to give it. 1 times 6 makes 6, so 1 and 6 are partners. 2 times 3 also makes 6, so 2 and 3 are partners. That gives four factors, 1, 2, 3 and 6, and every one has a different partner. Partners always come in twos, so the count is even."
+JSON only: {{"explain":"...","question":"...","answer":"..."}}"""
+
+_TEACH_AGAIN_CHECK = """You check a teacher's short explanation, a question and its answer before a weak student sees them.
+Go through the explanation one sentence at a time and work out every count, sum and claim yourself. Then answer the question yourself.
+ok is false when any sentence is untrue or misleading, when "always", "never" or "all" is not really true, when the example does not show the idea, or when the given answer is wrong or not the only right one.
+JSON only: {"ok": true or false, "problem": "..."}"""
+
+
+async def teach_again(level: str, lesson: str, question: str, expected: str, answer: str) -> dict[str, str] | None:
+    """Another way in after two wrong answers, with a new question. None when none could be trusted
+    or the student would wait too long (the lesson then gives the answer and asks again at the end)."""
+    try:
+        async with asyncio.timeout(12.0):
+            for _ in range(2):  # a refused draft usually has one slip: a second draft is often fine
+                if got := await _teach_again(level, lesson, question, expected, answer):
+                    return got
+            return None
+    except asyncio.TimeoutError:
+        logger.info("[LESSON] teach_again took too long")
+        return None
+
+
+async def _teach_again(level: str, lesson: str, question: str, expected: str, answer: str) -> dict[str, str] | None:
+    from app.services.answer_clarity import unclear
+    from app.services.equation_check import check_equations
+    from app.services.llm_client import complete
+
+    asked = f"Lesson: {lesson}\nFirst question: {question}\nIts answer: {expected}\nStudent said: {answer or 'I do not know'}"
+    try:
+        raw = await complete(
+            [{"role": "system", "content": _TEACH_AGAIN.format(level=level)}, {"role": "user", "content": asked}],
+            feature="topic_lesson", max_tokens=500, temperature=0.3, timeout=12.0, mode="fast",
+        )
+        m = re.search(r"\{[\s\S]*\}", re.sub(r"<think>[\s\S]*?</think>", "", raw or ""))
+        got = json.loads(m.group(0)) if m else {}
+        out = {k: str(got.get(k) or "").strip() for k in ("explain", "question", "answer")}
+        if not (35 <= len(out["explain"].split()) <= 120 and 3 <= len(out["question"].split()) <= 35):
+            return None
+        if not out["answer"] or len(out["answer"].split()) > 30 or _plain(out["question"]) == _plain(question):
+            return None
+        if not check_equations(f"{out['explain']}\n{out['answer']}").ok:
+            return None
+        if any("longer than" in w or "tiny facts" in w for w in unclear(out["explain"], level)):
+            return None
+        if unsupported_names(out["explain"], f"{asked} {lesson}"):
+            return None
+        # A second model answers the new question from the explanation: a wrong key would teach a wrong thing.
+        solved = await complete(
+            [
+                {"role": "system", "content": _TEACH_AGAIN_CHECK},
+                {"role": "user", "content": f"Text: {out['explain']}\nQuestion: {out['question']}\nGiven answer: {out['answer']}"},
+            ],
+            feature="lesson_clarity", max_tokens=1500, temperature=0.0, mode="reason",
+        )
+        if not re.search(r'"ok"\s*:\s*true', solved or "", re.I):
+            logger.info("[LESSON] teach_again refused by the checker")
+            return None
+        return out
+    except Exception as exc:
+        logger.warning("[LESSON] teach_again failed: %s", exc)
+        return None
+
+
+def _read_grade(raw: str) -> str:
+    text = re.sub(r"<think>[\s\S]*?</think>", "", raw or "")
+    m = re.search(r'"grade"\s*:\s*"?([A-Za-z_]+)', text)
+    said = (m.group(1) if m else text).upper()
+    grade = next((g for g in _GRADES if g in said), "UNCERTAIN")
+    # It noticed a clash with the lesson: that answer is never praised.
+    if grade in ("CORRECT", "PARTIALLY_CORRECT") and re.search(r'"conflict"\s*:\s*true', text, re.I):
+        return "INCORRECT"
+    return grade
 
 
 async def grade_points(question: str, points: list[str], answer: str) -> tuple[list[int], bool]:

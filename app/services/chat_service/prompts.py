@@ -640,9 +640,9 @@ Use these **bold** side headings in order. Each heading on its own line. NO # sy
 _EXPLANATION_STRUCTURE_DIRECT = """\
 ANSWER STYLE (required):
 - Use plain paragraphs only. Do NOT use emoji section headers or template labels.
-- One opening paragraph in complete sentences, then up to 2 bullet points.
+- Short paragraphs: the answer, the reason, the example. Bullets only when the student asked for a list.
 - Never put **Topic** on its own line — start with the definition in prose (e.g. "Weather is…").
-- When the chapter mentions it, include one phrase like "The chapter explains that…" inside the paragraph.
+- Explain the idea itself; do not report that "the chapter explains" it.
 - Be clear and complete, but do not pad with extra sections the student did not ask for."""
 
 
@@ -1047,14 +1047,14 @@ RESPONSE LENGTH — CRITICAL (read carefully):
 _LENGTH_POLICY_DIRECT = """\
 RESPONSE LENGTH — CRITICAL (direct answer):
 - As short as the question allows: a fact in 40–70 words; a why/how question may use up to {max_words} words so every step of the reasoning is there (hard max {max_words} words).
-- One opening paragraph (3–4 sentences), then exactly 2 bullet points when they add value.
+- Short paragraphs: the answer, then why, then the example. Bullets only for a real list.
 - Answer the question in the first sentence. Do not list every related subtopic.
 - Never break a sentence across lines. Do NOT use **Topic**, **Key Points**, or other section headers."""
 
 
 _INTERACTION_DIRECT = """\
 FOLLOW-UP (direct answer):
-- End with ONE short question offering: more detail, a real-life example, or a quick quiz.
+- End with ONE short question the student can answer from what you just explained, about a new case. Not an offer ("Would you like…").
 - Never write figure captions, 'Fig. 2.x' lines, or 'Page N' lines — figures are shown separately."""
 
 
@@ -1453,7 +1453,8 @@ def _build_chat_messages(
         explanation_structure = _EXPLANATION_STRUCTURE_DIRECT
         user_closing = (
             f"Write your direct answer now ({answer_type}, MAX {direct_cap} words, "
-            "plain prose only — no section headers):"
+            "plain prose only — no section headers). Sentences of 8 to 16 words, joined by because and so: "
+            "the answer, why it is so step by step, one example finished:"
         )
         if not _is_mathematics_subject(subject_name):
             complexity = (
@@ -1461,8 +1462,8 @@ def _build_chat_messages(
                 "not choppy fragments."
             )
             class_band = (
-                "Direct definition mode: one paragraph plus 2 bullets, then a follow-up question. "
-                "Mention the chapter naturally when the material supports it."
+                "Explain like a good school teacher at the board: the answer, why it is so, one example, "
+                "then one short question."
             )
 
     if isinstance(heading_scope, HeadingScope) and heading_scope.is_main_section:
@@ -1774,6 +1775,13 @@ def _build_chat_messages(
         system = system + "\n\n" + grounding
     if lean:
         system = re.sub(r"\n{3,}", "\n\n", system).strip()
+    if answer_type not in skip_layout_types:
+        from app.services.answer_clarity import clear_rules
+
+        # Last of the style rules: a small model follows what it read most recently.
+        clear = clear_rules(class_level)
+        if clear:
+            system = system + "\n\n" + clear
     lesson_block = active_topic_lesson_block(lesson_context)
     if lesson_block:
         system = system + "\n\n" + lesson_block

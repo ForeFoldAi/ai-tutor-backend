@@ -614,12 +614,37 @@ def _best_chunk_fallback(query: str, docs: list, *, min_score: int = 0) -> str:
     return f"Here's what your textbook says: {snippet}"
 
 
+def _busy_with_math(math_block: str, *, voice: bool = False) -> str:
+    """The AI is busy, but the maths engine already worked the sum out: give that answer."""
+    final = re.search(r"Final answer \(use exactly\):\s*(.+)", math_block or "")
+    if not final:
+        return ""
+    answer = final.group(1).strip()
+    if voice:
+        spoken = answer.replace("**", "").replace("$", "")
+        if re.search(r"[\\^_{}]", spoken):
+            return ""
+        return f"The answer is {spoken.rstrip('.')}. I'm a little slow right now, so ask me again in a moment for the steps."
+    steps = re.search(r"Solution \(use these lines under \*\*Solution\*\*\):\n(.+?)\n\s*\nFinal answer", math_block, re.S)
+    concept = re.search(r"^Concept:\s*(.+)", math_block, re.M)
+    parts = [
+        concept.group(1).strip() if concept else "",
+        f"**Solution**\n{steps.group(1).strip()}" if steps else "",
+        f"**Final Answer**\n{answer}",
+        "I'm a little slow right now. Ask me again in a moment if you want it explained more.",
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
 def _busy_with_book(query: str, docs: list) -> str:
     """The AI is busy or failed: say so first, then the book's own words if they really match."""
     book = _best_chunk_fallback(query, docs, min_score=2) if docs else ""
     prefix = "Here's what your textbook says: "
     if not book or book == ANSWER_NOT_IN_CHAPTER or not book.startswith(prefix):
         return CHAT_LLM_BUSY
+    asked = set(re.findall(r"\d{2,}", query or ""))
+    if asked and not any(n in book for n in asked):
+        return CHAT_LLM_BUSY  # "square root of 1936" must not be answered with a passage about 324
     return (
         "I'm a little slow right now, so here is what your textbook says for now:\n\n"
         f"> {book[len(prefix):]}\n\n"
@@ -2736,9 +2761,12 @@ async def chapter_aware_qa_stream(
             if voice_metadata_out is not None:
                 voice_metadata_out["llm_failed"] = True
             fb = VOICE_RETRY_LINE if voice_mode else CHAT_LLM_BUSY
+            worked = _busy_with_math(math_override, voice=voice_mode)
             # The model is busy / failed, but we already found the textbook passage: give the
             # student the book's own words (when they match the question) instead of only "try again".
-            if docs and not skip_retrieval and not voice_mode:
+            if worked:
+                fb = worked
+            elif docs and not skip_retrieval and not voice_mode:
                 fb = _busy_with_book(effective_query, docs)
             elif docs and not skip_retrieval:
                 book = _best_chunk_fallback(effective_query, docs)
@@ -2802,6 +2830,10 @@ async def chapter_aware_qa_stream(
             )
         if voice_metadata_out is not None and math_override and voice_metadata_out.get("equations_verified") is not False:
             voice_metadata_out["math_engine_solved"] = True  # the final answer came from SymPy
+        if llm_ok and not voice_live_teaching and answer_type not in ("quiz", "mcq", "quiz_feedback", "cite", "greeting"):
+            from app.services.answer_clarity import clear_answer
+
+            checked = await clear_answer(checked, class_level or "")
         unscrubbed = checked
         checked = scrub_false_praise(checked, check_in, query)
         turn_flags: dict = dict(voice_metadata_out or {})
@@ -3054,6 +3086,12 @@ async def chapter_aware_qa_stream(
         logger.error("Mistral stream failed: %s: %s", type(exc).__name__, exc)
         if voice_metadata_out is not None:
             voice_metadata_out["llm_failed"] = True
+        worked = _busy_with_math(math_override, voice=voice_mode)
+        if worked:
+            if emit_related_images:
+                await emit_related_images(requested_figs or [])
+            yield worked
+            return
         if not voice_mode and docs:
             # Every provider failed, but the textbook passage is already in hand: show it.
             if emit_related_images:

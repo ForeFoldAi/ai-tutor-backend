@@ -726,6 +726,12 @@ def _build_voice_messages(
         dialogue_act=dialogue_act,
         filler_phrase_played=filler_phrase_played,
     )
+    if not dialogue_act:
+        from app.services.answer_clarity import clear_rules
+
+        clear = clear_rules(class_level, voice=True)
+        if clear:
+            system = system + "\n\n" + clear
     user = build_voice_user_message(
         query, context, expand_deep=expand_deep, dialogue_act=dialogue_act, subject_name=subject_name
     )

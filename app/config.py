@@ -271,6 +271,10 @@ def llm_model_for(feature: str = "chat") -> str:
     if feature == "vision":
         return LLM_VISION_MODEL or "pixtral-12b-2409"
     prov = _provider_for(feature)
+    if feature == "lesson_clarity" and prov == "groq":
+        # Writes and proof-reads saved lesson wording. It found 4 of 4 planted errors where the chat
+        # model found 1-2 (2026-12-29), and its quota is separate from the one students' chats use.
+        return os.environ.get("LLM_LESSON_CLARITY_MODEL", "openai/gpt-oss-120b")
     if feature in _SIDE_CARS:
         return _PROVIDERS[prov]["fast_model"]
     if prov != LLM_PROVIDER:

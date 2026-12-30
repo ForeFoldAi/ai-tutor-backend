@@ -385,7 +385,9 @@ async def test_grading_falls_back_offline(monkeypatch):
         raise RuntimeError("429")
 
     monkeypatch.setattr(llm, "complete", down)
-    assert await tl.grade_check("Why Sakchi?", "Due to proximity to rich iron ore deposits", "near rich iron ore") == "CORRECT"
+    # Shared words are not proof ("opens all" / "closes every 2nd"): not checked, never praised.
+    assert await tl.grade_check("Why Sakchi?", "Due to proximity to rich iron ore deposits", "near rich iron ore") == "UNCERTAIN"
+    assert await tl.grade_check("Which points?", "B and D.", "b and d") == "CORRECT"
     assert await tl.grade_points("Q", ["Mumbai has the Bombay Stock Exchange", "Bengaluru software firms"], "Bengaluru has software firms") == ([1], False)
 
 
