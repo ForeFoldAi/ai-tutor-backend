@@ -28,6 +28,22 @@ def test_unclear_sees_long_bookish_and_choppy_text():
     assert ac.unclear(HARD, "CLASS_12") == []
 
 
+@pytest.mark.parametrize("level", ["CLASS_1", "CLASS_8", "CLASS_12", ""])
+def test_every_class_and_every_chat_gets_the_simple_english_rules(level):
+    from app.modules.student_assistant.service import _build_messages
+    from app.services.chat_service.prompts import _build_chat_messages
+    from app.services.voice_tutor import build_voice_mistral_messages
+
+    for build in (_build_chat_messages, build_voice_mistral_messages):
+        system = build("What is friction?", "Friction slows things.", class_level=level, subject_name="Science")[0]["content"]
+        assert ac.CHILD_SIMPLE in system and "academic language" not in system
+    ask = _build_messages(
+        context="", student_name="Asha", query="What is friction?", conversation_history=None,
+        agent_mode="free", detected="", textbook="",
+    )
+    assert ac.CHILD_SIMPLE in ask[0]["content"]
+
+
 def test_explained_word_is_not_hard():
     assert not ac._hard_words("The rays diverge, which means they spread apart.")
     assert ac._hard_words("The rays diverge after that.") == ["diverge"]

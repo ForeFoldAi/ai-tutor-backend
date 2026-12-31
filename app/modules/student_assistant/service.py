@@ -934,6 +934,9 @@ def _build_messages(
         detected=detected,
         textbook=textbook_block,
     )
+    from app.services.answer_clarity import CHILD_SIMPLE
+
+    system = system + "\n\n" + CHILD_SIMPLE
     system = system + "\n\n" + _date_block(mode, has_web=bool(web_block.strip()))
     if web_block.strip():
         system = system + f"\n\n{web_block.strip()}"

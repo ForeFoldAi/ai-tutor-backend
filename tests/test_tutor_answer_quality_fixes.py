@@ -473,3 +473,12 @@ def test_voice_maths_answer_layout():
     assert text.startswith("No worries. Let's use the formula.") and text.endswith("Simple, right?")
     assert wants_layout("Can you explain me with the formula?")
     assert not wants_layout("Give me a word problem on the perimeter of a square.")
+    # Live voice test 2027-01-01: questions about the idea came back as a calculation.
+    assert not wants_layout("Wait, wait, when answer, wait, can you explain what is cube?")
+    assert not wants_layout(
+        "But my friend told me that cube is a 3D object where there will be 3 dimensions and in coordinate "
+        "properties there will be 3 angles. I know these concepts but I don't know the connectivity between "
+        "them. Could you please sort out for me and explain what the cube is exactly?"
+    )
+    assert wants_layout("Can you explain what is the volume of a cube of side 3 cm?")
+    assert wants_layout("I don't understand, how do I solve it?")

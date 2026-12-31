@@ -41,33 +41,39 @@ def _limits(class_level: str) -> tuple[int, int]:
     return (12, 18) if n <= 5 else (15, 22) if n <= 8 else (17, 25)
 
 
+# Client's rule (2027-01-01): every answer must be easy enough for a small child, in every class.
+# One text for chapter chat, voice and Ask AI Tutor, so they cannot drift apart.
+CHILD_SIMPLE = (
+    "TALK SO A SMALL CHILD UNDERSTANDS (style, in every class; never at the cost of a correct fact):\n"
+    "- Very simple English. Short, common words: \"use\", not \"utilise\"; \"slows down\", not \"decelerates\".\n"
+    "- Say the answer first, in one short sentence.\n"
+    "- Sentences of 6 to 12 words, one idea in each, joined with because, so or but.\n"
+    "- Show it with one thing a child can see or touch (a dice, a ball, a roti), then give the idea its name.\n"
+    "- Keep the book's subject words, because exams use them, but say right away what each one means.\n"
+    "- Go from what the student already said or knows to the new idea, one small step at a time.\n"
+    "- \"What is it?\" or \"I don't get it\" needs the idea in words. Give a formula or a sum only if asked for one.\n"
+    "- Simple, never babyish: do not say it is easy, and do not talk down to older students."
+)
+
+
 def clear_rules(class_level: str = "", *, voice: bool = False) -> str:
-    n = _class_no(class_level)
-    if n >= 11:
-        return ""
-    shape = (
-        "Speak it as connected talk: the answer, the reason, the example, inside the word limit."
-        if voice
-        else "Write 2 or 3 short paragraphs: the answer, the reason, the example."
-    )
-    return (
-        "EXPLAIN SO THE STUDENT CAN SAY IT BACK IN CLASS (style; never at the cost of a correct fact):\n"
-        f"- {shape} Bullets only when the student asks for a list. Never one sentence per line.\n"
-        "- Sentences of 8 to 16 words, joined with because, so, but, this means. Not long ones, and not "
-        "a string of tiny facts.\n"
-        "- Choose the one or two ideas that answer the question and explain them fully. Leave other facts out.\n"
-        "- Everyday words. When a subject word is needed, say what it means right there.\n"
-        "- WHY means each step causes the next, with no step skipped between cause and result.\n"
-        "- One example worked to the end: a real case, what happens in it, and how it shows the idea.\n"
-        + (
-            ""
-            if voice  # a spoken prompt is short of room: the book's passages matter more
-            else "MODEL (copy its way of explaining, never its topic): \"Wet clothes dry faster on a windy day because "
-            "the wind carries the damp air away. Water leaves the cloth and goes into the air around it. When that "
-            "air is full of water, it cannot take much more, so drying slows down. Wind brings in dry air, and dry "
-            "air can take more water. Think of two wet shirts, one in a closed room and one on a windy terrace. The "
-            "terrace shirt dries first, because the air around it keeps changing.\""
+    if voice:  # a spoken prompt is short of room: the book's passages matter more
+        return CHILD_SIMPLE + (
+            "\n- Speak it as connected talk: the answer, the reason, the example, "
+            "inside the word limit. Not a string of tiny sentences: \"Rough floors have more bumps, so the box "
+            "is harder to push\", not \"Rough floors have bumps. The box is hard to push.\""
         )
+    return (
+        CHILD_SIMPLE + "\n"
+        "- Write 2 or 3 short paragraphs: the answer, the reason, the example. Bullets only when the student "
+        "asks for a list. Never one sentence per line, and not a string of tiny facts.\n"
+        "- Explain the one or two ideas that answer the question. Leave other facts out.\n"
+        "- WHY means each step causes the next, with no step skipped between cause and result.\n"
+        "MODEL (copy its way of explaining, never its topic): \"Wet clothes dry faster on a windy day. This is "
+        "because the wind takes the wet air away. Water leaves the cloth and goes into the air. Soon that air is "
+        "full of water, so it cannot take more. Wind brings new dry air, and dry air can take more water. Think "
+        "of two wet shirts. One is in a closed room and one is on a windy terrace. The terrace shirt dries first. "
+        "Water going into the air like this is called evaporation.\""
     )
 
 
@@ -150,9 +156,9 @@ def same_facts(before: str, after: str) -> bool:
     return 0.6 * b <= a <= 1.7 * b + 10
 
 
-_REWRITE = """You make a tutor's answer easy for a student of {level}. The facts are already right.
+_REWRITE = """You make a tutor's answer for {level} so easy that a small child can follow it. The facts are already right.
 Rewrite it so the student understands on the first reading and could repeat it in class.
-- Sentences of 8 to 16 words, joined with because, so, but, this means. Split longer ones. Never
+- Very simple English a small child knows. Sentences of 6 to 12 words, joined with because, so, but. Never
   write a string of tiny facts, and never put each sentence on its own line.
 - Everyday words. Explain a subject word right where it is first used.
 - Join each reason to its result with a small step. Skip nothing.

@@ -388,6 +388,7 @@ _GRADE_LABELS: dict[str, str] = {
 }
 
 
+# Older classes change what is taught, not how hard the English is (answer_clarity.CHILD_SIMPLE).
 _GRADE_COMPLEXITY: dict[str, str] = {
     "CLASS_1": (
         "Speak like a kind, patient teacher talking to a 6-year-old. "
@@ -420,34 +421,34 @@ _GRADE_COMPLEXITY: dict[str, str] = {
         "Keep sentences short and easy to read."
     ),
     "CLASS_7": (
-        "Use clear, confident language for a 12-year-old. "
-        "Use correct subject terms with a short explanation. "
-        "Answers can be slightly more detailed but still easy to follow."
+        "Use simple, friendly English for a 12-year-old. "
+        "Use the correct subject terms and say what each one means. "
+        "A little more detail is fine if it stays easy to follow."
     ),
     "CLASS_8": (
-        "Use standard, friendly academic language for a 13-year-old. "
-        "Well-structured answers. Use correct terminology. "
-        "Keep the tone warm and encouraging, not textbook-robotic."
+        "Use simple, friendly English for a 13-year-old. "
+        "Use the correct subject terms and say what each one means. "
+        "Keep the tone warm and encouraging, not like a textbook."
     ),
     "CLASS_9": (
-        "Use standard academic language for a 14-15-year-old. "
-        "Use proper terminology. Answers can be detailed and well-organised. "
-        "Maintain a helpful, clear, exam-ready tone."
+        "Use simple, clear English for a 14-15-year-old. "
+        "Use the proper terms the exam expects and say what each one means. "
+        "Cover the full idea in small steps."
     ),
     "CLASS_10": (
-        "Use precise academic language for a 15-16-year-old board exam student. "
-        "Use correct technical terms. Give thorough, well-structured answers. "
-        "Tone should be clear, confident, and exam-ready."
+        "Use simple, clear English for a 15-16-year-old board exam student. "
+        "Use the exact terms the exam expects and say what each one means. "
+        "Cover every point the exam wants in small, easy steps."
     ),
     "CLASS_11": (
-        "Provide deeper conceptual understanding for a 16-17-year-old. "
-        "Use advanced terminology where appropriate. Explain reasoning and links between ideas. "
-        "Prepare for competitive exams and higher studies."
+        "Use simple, clear English for a 16-17-year-old. "
+        "Teach the full depth of the idea and how it links to others, one small step at a time. "
+        "Use the exact terms exams expect and say what each one means."
     ),
     "CLASS_12": (
-        "Provide deeper conceptual understanding for a 17-18-year-old. "
-        "Use advanced terminology where appropriate. Explain reasoning and relationships between concepts. "
-        "Prepare for board exams, competitive exams, and higher studies."
+        "Use simple, clear English for a 17-18-year-old. "
+        "Teach the full depth of the idea and how it links to others, one small step at a time. "
+        "Use the exact terms exams expect and say what each one means."
     ),
 }
 
@@ -458,16 +459,16 @@ _CLASS_BAND_RULES: dict[str, str] = {
         "Keep explanations short and fun. Avoid technical terminology."
     ),
     "6-8": (
-        "Classes 6-8: Use moderate detail. Introduce basic scientific and academic terms. "
+        "Classes 6-8: Moderate detail in simple English. Introduce basic subject terms with their meaning. "
         "Include relatable examples."
     ),
     "9-10": (
-        "Classes 9-10: Provide detailed explanations and underlying concepts. "
-        "Include exam-oriented points and real-world applications."
+        "Classes 9-10: Cover the underlying ideas and the points exams ask for, in simple English. "
+        "Include real-world uses."
     ),
     "11-12": (
-        "Classes 11-12: Provide deeper conceptual understanding. "
-        "Use advanced terminology where appropriate. Explain reasoning and concept relationships."
+        "Classes 11-12: Go deeper into the ideas and how they connect, still in simple English. "
+        "Use the exact subject terms and say what each one means."
     ),
 }
 

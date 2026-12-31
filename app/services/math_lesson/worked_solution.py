@@ -199,10 +199,26 @@ _NEW_PROBLEM_RE = re.compile(
 )
 
 
+# "What is a cube exactly, please explain" wants the idea. Its explanation was replaced on screen
+# by Formula / Given / Answer, so the student saw a calculation they never asked for.
+_ASKS_FOR_IDEA_RE = re.compile(
+    r"\bwhat\s+(?:exactly\s+)?(?:is|are|does|do)\b|\bwhat\b.{0,60}\b(?:is|are|means?)\b|"
+    r"\b(?:meaning|define|definition|concepts?|connect\w*|relat(?:e|es|ed|ion|ionship)|differen(?:t|ce)|exactly)\b",
+    re.I,
+)
+_ASKS_TO_CALCULATE_RE = re.compile(
+    r"\b(?:formula|equation|solve|solution|working|steps?|calculate|find|work\s+(?:it\s+)?out)\b|"
+    r"\d\s*(?:[x×*+/÷^=]|times\b|plus\b|minus\b|divided\b|squared\b|cubed\b|(?:cm|mm|km|m|kg|g)\b|(?:centi|milli|kilo)?met(?:er|re)s?\b)",
+    re.I,
+)
+
+
 def wants_layout(query: str) -> bool:
     """Lay the answer out only when the student asked how to solve something — not when they
     asked for a new problem (laying that out dropped the problem statement itself)."""
     q = query or ""
+    if _ASKS_FOR_IDEA_RE.search(q) and not _ASKS_TO_CALCULATE_RE.search(q):
+        return False
     return bool(_ASKS_FOR_WORKING_RE.search(q)) and not _NEW_PROBLEM_RE.search(q)
 
 
