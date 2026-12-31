@@ -98,6 +98,17 @@ def test_user_dependency_gives_the_connection_back():
     assert db.closed
 
 
+def test_ngrok_sites_are_not_trusted_by_default():
+    import re
+
+    from app import main
+
+    cors = next(m for m in main.app.user_middleware if m.cls.__name__ == "CORSMiddleware")
+    pattern = cors.kwargs["allow_origin_regex"]
+    assert re.fullmatch(pattern, "http://localhost:3000")
+    assert not re.fullmatch(pattern, "https://someone.ngrok-free.app")
+
+
 @pytest.mark.parametrize("name", ["auth_voice_enroll", "auth_voice_verify", "voice_barge_check", "auth_voice_session_end"])
 def test_voice_endpoints_need_a_login(name):
     from app import voice_api

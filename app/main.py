@@ -91,7 +91,8 @@ if "*" in _raw_origins and not _ALLOWED_ORIGINS:
     )
 _ALLOW_ORIGIN_REGEX = os.environ.get(
     "ALLOWED_ORIGIN_REGEX",
-    r"https?://(localhost|127\.0\.0\.1)(:\d+)?|https?://.*\.ngrok(-free)?\.(app|io|dev)",
+    # Anyone can open an ngrok address, so tunnels are not trusted: list yours in ALLOWED_ORIGINS.
+    r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
 )
 
 app.add_middleware(
