@@ -653,7 +653,10 @@ async def stream(
     max_tokens: int | None = None,
     temperature: float | None = None,
     mode: str | None = None,
+    finish: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
+    """Yield the answer's text. ``finish["reason"]`` is the provider's stop reason: "length" means
+    the token limit cut the answer off; missing means the connection ended before the answer did."""
     ensure_llm_config(feature)
     # The mode is applied only while building and sending the request (no yield inside),
     # so the ContextVar never leaks across the generator's suspension points.
@@ -676,7 +679,10 @@ async def stream(
             try:
                 chunk = json.loads(data)
                 _track(feature, body["model"], chunk, in_loop=True, mode=mode_used)
-                delta = chunk["choices"][0]["delta"].get("content", "")
+                choice = chunk["choices"][0]
+                if finish is not None and choice.get("finish_reason"):
+                    finish["reason"] = choice["finish_reason"]
+                delta = (choice.get("delta") or {}).get("content", "")
                 if delta:
                     cleaned = strip_emojis(think.feed(delta))
                     if cleaned:

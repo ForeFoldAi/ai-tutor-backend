@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.config import VOICE_MAX_AUDIO_BYTES
 from app.core.student_messages import EMPTY_VOICE_MESSAGE
-from app.modules.auth.dependencies import authorize_voice_tts, get_current_user
+from app.modules.auth.dependencies import authorize_voice_tts, get_current_user_released
 from app.modules.users.models import User
 
 from app.services.tts_provider import (
@@ -420,7 +420,7 @@ async def chapter_voice_stream(req: ChapterVoiceRequest, authorization: str = He
 @router.post("/voice-stream")
 async def general_voice_stream(
     req: ChapterVoiceRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """General voice stream fallback (same framed protocol). Requires a signed-in user."""
     return StreamingResponse(
@@ -590,11 +590,10 @@ def protection_metrics() -> dict:
 
 @router.post("/voice/barge-check")
 async def voice_barge_check(
-    _current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user_released)],
     audio: UploadFile = File(...),
     transcript: str = Form(default=""),
     recent_ai_speech: str = Form(default=""),
-    student_key: str = Form(default=""),
     voice_session_id: str = Form(default=""),
 ):
     """
@@ -610,7 +609,7 @@ async def voice_barge_check(
         data,
         transcript=transcript,
         recent_ai_speech=recent_ai_speech,
-        student_key=student_key,
+        student_key=str(current_user.id),  # same key the voice was enrolled under
         voice_session_id=voice_session_id.strip(),
     )
     # Don't ship processed PCM back over JSON
@@ -620,8 +619,8 @@ async def voice_barge_check(
 
 @router.post("/auth/voice-enroll")
 async def auth_voice_enroll(
+    current_user: Annotated[User, Depends(get_current_user_released)],
     audio: UploadFile = File(...),
-    student_key: str = Form(default=""),
 ):
     """Enroll speaker embedding: \"Hello, I am ready to learn.\""""
     from app.services.voice_speaker import ENROLLMENT_PROMPT, enroll_speaker
@@ -629,8 +628,8 @@ async def auth_voice_enroll(
     data = await _read_capped_audio(audio)
     if len(data) < 256:
         raise HTTPException(status_code=400, detail="Audio too short for enrollment.")
-    key = (student_key or "").strip() or "anonymous"
-    result = enroll_speaker(key, data)
+    # Always the signed-in student's own voice: a key sent by the client could replace someone else's.
+    result = enroll_speaker(str(current_user.id), data)
     if not result.get("ok"):
         raise HTTPException(status_code=422, detail=result.get("error") or "Enrollment failed")
     result["prompt"] = ENROLLMENT_PROMPT
@@ -639,14 +638,13 @@ async def auth_voice_enroll(
 
 @router.post("/auth/voice-verify")
 async def auth_voice_verify(
+    current_user: Annotated[User, Depends(get_current_user_released)],
     audio: UploadFile = File(...),
-    student_key: str = Form(default=""),
 ):
     from app.services.voice_speaker import verify_speaker
 
     data = await _read_capped_audio(audio)
-    key = (student_key or "").strip() or "anonymous"
-    return verify_speaker(key, data)
+    return verify_speaker(str(current_user.id), data)
 
 
 async def _handle_voice_transcribe(
@@ -762,7 +760,10 @@ async def auth_voice_transcribe(
 
 
 @router.post("/auth/voice-session-end")
-async def auth_voice_session_end(voice_session_id: str = Form(default="")):
+async def auth_voice_session_end(
+    _authorized: Annotated[None, Depends(authorize_voice_tts)],
+    voice_session_id: str = Form(default=""),
+):
     """Delete ephemeral session voice profile when the student leaves AI Voice."""
     from app.services.voice_session_profile import clear_session_voice
 
@@ -774,7 +775,7 @@ async def auth_voice_session_end(voice_session_id: str = Form(default="")):
 
 @router.post("/voice-session-end")
 async def voice_session_end(
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
     voice_session_id: str = Form(default=""),
 ):
     from app.services.voice_session_profile import clear_session_voice

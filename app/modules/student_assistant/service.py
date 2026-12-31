@@ -255,6 +255,8 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().lower()
 
 
+STREAM_CUT_LINE = "\n\n(I got cut off there. Please ask me again for the rest.)"
+
 # Enough of the continuation to tell a real continuation from a restart.
 _CONTINUE_PROBE_CHARS = 80
 
@@ -1334,6 +1336,8 @@ async def chat_stream(
             if image_ids:
                 yield "\0STATUS:image_processing"
     turn = turn_task.result()
+    # Everything needed is loaded: don't hold a database connection while the AI writes.
+    await asyncio.to_thread(db.close)
     for s in statuses:
         yield s
     if turn.sources or turn.web_images:
@@ -1354,8 +1358,8 @@ async def chat_stream(
     except Exception:
         # Every provider rate-limited or down: end the turn with a reply, not a broken stream.
         logger.warning("assistant LLM stream failed", exc_info=True)
-        if not "".join(parts).strip():
-            yield turn.fallback
+        # Never leave half an answer looking like a whole one.
+        yield STREAM_CUT_LINE if "".join(parts).strip() else turn.fallback
         return
     answer = "".join(parts).strip()
     if not answer:

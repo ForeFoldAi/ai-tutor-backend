@@ -39,6 +39,20 @@ def get_current_user(
     return user
 
 
+def get_current_user_released(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> User:
+    """Same user, with the database connection already handed back.
+
+    FastAPI keeps a request's session open until the response has finished, so an endpoint that
+    waits on the AI held one pool connection for the whole answer; a class of students asking at
+    once then blocked logins too. For endpoints that need nothing but the user's own columns.
+    """
+    db.close()
+    return user
+
+
 def get_current_user_bearer_or_query(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     db: Annotated[Session, Depends(get_db)],
@@ -116,3 +130,4 @@ def authorize_voice_tts(
     if expected and x_voice_token and secrets.compare_digest(x_voice_token, expected):
         return
     get_current_user(credentials, db)
+    db.close()  # speech takes seconds; don't hold a connection for it

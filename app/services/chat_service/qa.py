@@ -76,9 +76,10 @@ class _StockCheckinTail:
 
     def feed(self, token: str) -> str:
         self._buf += token
-        # Emit through the last sentence end that is followed by more text.
+        # Emit through the last sentence or line end that is followed by more text. Bullets and
+        # formulas have no full stop: without the line end the whole list arrived at once.
         m = None
-        for m in re.finditer(r"[.!?…](?:[\"'”’)\]]*)\s+", self._buf):
+        for m in re.finditer(r"[.!?…](?:[\"'”’)\]]*)\s+|\S[^\S\n]*\n\s*", self._buf):
             pass
         if m is None:
             return ""
@@ -2649,8 +2650,9 @@ async def chapter_aware_qa_stream(
             await emit_related_images(last_imgs)
             images_emitted = True
 
+    full_answer: list[str] = []
+    shown = False  # some of the answer has reached the student
     try:
-        full_answer: list[str] = []
         llm_ok = False
         stream_temperature = None
         if voice_live_teaching and student_affect is not None:
@@ -2705,12 +2707,14 @@ async def chapter_aware_qa_stream(
             and os.environ.get("VOICE_HOLD_MATH_UNTIL_CHECKED", "1") not in ("0", "false", "no")
         )
         opening = ""
+        finish: dict[str, Any] = {}
         async for token in _cs()._stream_mistral_async(
             messages,
             max_tokens=voice_token_limit,
             feature="voice" if voice_mode else "chat",
             temperature=policy.temperature if policy.temperature is not None else stream_temperature,
             mode=policy.mode,
+            finish=finish,
         ):
             if bridging:
                 opening += token
@@ -2732,6 +2736,7 @@ async def chapter_aware_qa_stream(
             if sentence_cap or hold_for_check:
                 continue
             await _maybe_emit_bootstrap_images("".join(full_answer))
+            shown = True
             yield token
         tail = ""
         if bridging and opening:
@@ -2750,8 +2755,13 @@ async def chapter_aware_qa_stream(
         answer_text = "".join(full_answer)
         if sentence_cap and answer_text.strip():
             answer_text = _first_sentences(answer_text, sentence_cap)
-            yield answer_text
+            if not hold_for_check:  # held maths is sent once, after its check below
+                yield answer_text
         llm_ok = bool((answer_text or "").strip()) and answer_text.strip() != BRIDGE_LEAD
+        if llm_ok and finish.get("reason") == "length":
+            logger.warning("answer hit the token limit (%s): %r", voice_token_limit, (query or "")[:80])
+            if voice_metadata_out is not None:
+                voice_metadata_out["truncated"] = True
         # Continue button for the next part — only after a real answer to this part.
         if llm_ok and overview_parts and overview_parts[0] < overview_parts[1] and voice_metadata_out is not None:
             voice_metadata_out["overview_next_part"] = overview_parts[0] + 1
@@ -3091,6 +3101,12 @@ async def chapter_aware_qa_stream(
             if emit_related_images:
                 await emit_related_images(requested_figs or [])
             yield worked
+            return
+        if not voice_mode and shown:
+            # Part of the answer is already on screen: say it stopped, don't paste the book after it.
+            if voice_metadata_out is not None:
+                voice_metadata_out.pop("llm_failed", None)
+                voice_metadata_out["truncated"] = True
             return
         if not voice_mode and docs:
             # Every provider failed, but the textbook passage is already in hand: show it.

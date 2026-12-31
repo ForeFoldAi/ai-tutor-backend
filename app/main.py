@@ -24,7 +24,7 @@ from app.voice_api import router as voice_router
 from app.voice_ws import ws_router
 from app.modules.auth.router import router as auth_router
 from app.modules.auth.signup.router import router as signup_router, admin_router as signup_admin_router
-from app.modules.auth.dependencies import get_current_user
+from app.modules.auth.dependencies import get_current_user, get_current_user_released
 from app.modules.users.models import User
 from app.modules.auth.bootstrap import seed_test_users_if_missing
 from app.modules.catalog.router import router as catalog_router, student_router as student_catalog_router
@@ -534,7 +534,7 @@ async def tutor_qa_answer_for_query(query: str, user_id: int | None = None) -> t
 
 @app.post("/upload")
 async def upload_pdf(
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
     file: UploadFile = File(...),
 ):
 
@@ -576,7 +576,7 @@ async def upload_pdf(
 @app.post("/chat")
 async def chat(
     req: ChatRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     check_chat_rate_limit(_current_user.id)
     response, warning = await tutor_qa_answer_for_query(req.query, int(_current_user.id))
@@ -592,7 +592,7 @@ async def chat(
 @app.post("/auth/chat")
 async def chapter_chat(
     req: ChapterChatRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Chapter-aware chat: retrieve from the subject's ChromaDB collection,
     optionally filtered to the selected chapter IDs."""
@@ -667,7 +667,7 @@ class AnswerFeedbackRequest(BaseModel):
 @app.post("/auth/chat/feedback")
 async def answer_feedback(
     req: AnswerFeedbackRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Thumbs-down answers go to the problem log, which feeds the test set (scripts/eval)."""
     from app.services import problem_log
@@ -709,7 +709,7 @@ class TopicLessonRequest(BaseModel):
 @app.post("/auth/topic-lesson")
 async def topic_lesson(
     req: TopicLessonRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Step-by-step lesson plan for one textbook topic (cached per topic text).
 
@@ -782,7 +782,7 @@ class TopicLessonProgressRequest(BaseModel):
 @app.post("/auth/topic-lesson/progress")
 async def topic_lesson_progress(
     req: TopicLessonProgressRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """How far a lesson being built has got: {status, percent, stage, retry_in}."""
     from app.services import lesson_progress
@@ -815,7 +815,7 @@ class TopicLessonGradeRequest(BaseModel):
 @app.post("/auth/topic-lesson/grade")
 async def topic_lesson_grade(
     req: TopicLessonGradeRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Grade a lesson answer: {"grade": ...} for a check, {"covered": [indexes]} for points."""
     from app.services.topic_lesson import grade_answer, grade_points
@@ -840,7 +840,7 @@ class TopicLessonAgainRequest(BaseModel):
 @app.post("/auth/topic-lesson/again")
 async def topic_lesson_again(
     req: TopicLessonAgainRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """After two wrong answers: the idea taught another way with a new question ({} when none)."""
     from app.services.topic_lesson import teach_again
@@ -867,7 +867,7 @@ class TopicLessonInteractiveRequest(BaseModel):
 @app.post("/auth/topic-lesson/interactive")
 async def topic_lesson_interactive(
     req: TopicLessonInteractiveRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Resolve a lesson-step lab or math visual for text + voice teaching steps."""
     from app.services.topic_lesson_interactive import resolve_lesson_interactive
@@ -892,7 +892,7 @@ class LessonSceneRequest(BaseModel):
 @app.post("/auth/lesson-scene")
 async def lesson_scene_rebuild(
     req: LessonSceneRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Rebuild a lesson picture after the student moves a slider: same checks, fresh captions.
 
@@ -908,7 +908,7 @@ async def lesson_scene_rebuild(
 @app.post("/auth/topic-lesson/complete")
 async def topic_lesson_complete(
     req: TopicLessonCompleteRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Mark a topic covered after the student finished its whole lesson."""
     from app.core.database import SessionLocal
@@ -942,7 +942,7 @@ async def topic_lesson_complete(
 @app.post("/auth/chat/stream")
 async def chapter_chat_stream(
     req: ChapterChatRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """
     Streaming chapter chat (NDJSON).
@@ -1117,6 +1117,7 @@ async def chapter_chat_stream(
                             "sources",
                             "grounded",
                             "llm_failed",
+                            "truncated",
                             "topic_tag",
                         )
                         if k in voice_meta
@@ -1130,6 +1131,7 @@ async def chapter_chat_stream(
                             "quiz_state",
                             "explained_points",
                             "prefers_short",
+                            "truncated",
                             "overview_next_part",
                             "overview_parts",
                             "sources",

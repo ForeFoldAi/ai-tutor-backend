@@ -145,6 +145,7 @@ async def _stream_mistral_async(
     feature: str = "chat",
     temperature: float | None = None,
     mode: str | None = None,
+    finish: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Yield tokens from OpenAI-compatible SSE stream (legacy name kept).
 
@@ -163,6 +164,7 @@ async def _stream_mistral_async(
                 max_tokens=max_tokens,
                 temperature=temperature,
                 mode=mode,
+                finish=finish,
             ):
                 if token:
                     produced = True
