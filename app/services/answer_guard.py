@@ -152,8 +152,11 @@ def _wrong_result_re(student: str) -> re.Pattern[str] | None:
     )
 
 
-def scrub_false_praise(answer: str, v: CheckVerdict | None, student: str = "") -> str:
-    """Remove sentences that praise a wrong answer or restate it as the result."""
+def scrub_false_praise(answer: str, v: CheckVerdict | None, student: str = "", *, lead: bool = True) -> str:
+    """Remove sentences that praise a wrong answer or restate it as the result.
+
+    ``lead=False``: a later piece of an answer that already said "Not quite".
+    """
     if v is None or v.verdict != "INCORRECT" or not answer:
         return answer
     wrong = _wrong_result_re(student)
@@ -170,5 +173,7 @@ def scrub_false_praise(answer: str, v: CheckVerdict | None, student: str = "") -
     if not dropped:
         return answer
     logger.warning("[ANSWER_GUARD] removed praise for a wrong answer")
-    lead = "Not quite — let's check that again."
-    return f"{lead} {out}".strip() if out else f"{lead} Work it out once more, step by step."
+    if not lead:
+        return out
+    opening = "Not quite — let's check that again."
+    return f"{opening} {out}".strip() if out else f"{opening} Work it out once more, step by step."

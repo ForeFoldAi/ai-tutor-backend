@@ -2,17 +2,13 @@
 
 The chat prompt always asked for simple words, but nothing looked at the result: a Class 8
 student got 25-word sentences and "energetically difficult". ``clear_rules`` is one short way of
-explaining for chat and voice; ``unclear`` measures an answer; ``clear_answer`` has a hard one
-rewritten once, and keeps the first version unless the new one is simpler with the same facts.
+explaining for chat and voice; ``unclear`` measures a prepared lesson before it is used. Live answers
+are not rewritten: the text changed while the student was reading it, and it cost a second AI call.
 """
 
 from __future__ import annotations
 
-import logging
-import os
 import re
-
-logger = logging.getLogger(__name__)
 
 # Bookish words a Class 6-10 student may not know; fine only when explained on the spot.
 _BOOKISH_RE = re.compile(
@@ -118,82 +114,3 @@ def unclear(text: str, class_level: str = "") -> list[str]:
     if hard:
         why.append("words not explained: " + ", ".join(hard[:6]))
     return why
-
-
-def _hardness(text: str, class_level: str) -> float:
-    lengths = [len(s.split()) for s in _sentences(text)] or [0]
-    longest_max = _limits(class_level)[1]
-    avg = sum(lengths) / len(lengths)
-    return (
-        # Very short sentences are as hard to learn from as long ones.
-        avg + 4 * max(0.0, _CHOPPY + 1 - avg)
-        + 3 * sum(n > longest_max for n in lengths)
-        + 2 * len(_hard_words(text))
-    )
-
-
-def _numbers(text: str) -> set[str]:
-    return set(re.findall(r"\d+(?:[.,]\d+)?", text or ""))
-
-
-def _names(text: str) -> set[str]:
-    """Capitalised words inside a sentence: people, places, terms."""
-    return set(re.findall(r"(?<=[a-z,;] )[A-Z][a-z]{2,}", re.sub(r"\*\*", "", text or "")))
-
-
-def same_facts(before: str, after: str) -> bool:
-    if not (after or "").strip():
-        return False
-    if _numbers(before) != _numbers(after):
-        return False
-    if any(name not in after for name in _names(before)):
-        return False
-    if any(name.lower() not in before.lower() for name in _names(after)):
-        return False
-    if sorted(_MATH_RE.findall(before)) != sorted(_MATH_RE.findall(after)):
-        return False
-    b, a = len(before.split()), len(after.split())
-    return 0.6 * b <= a <= 1.7 * b + 10
-
-
-_REWRITE = """You make a tutor's answer for {level} so easy that a small child can follow it. The facts are already right.
-Rewrite it so the student understands on the first reading and could repeat it in class.
-- Very simple English a small child knows. Sentences of 6 to 12 words, joined with because, so, but. Never
-  write a string of tiny facts, and never put each sentence on its own line.
-- Everyday words. Explain a subject word right where it is first used.
-- Join each reason to its result with a small step. Skip nothing.
-- Keep every fact, name, number, formula and $...$ exactly. Add no new fact, name, number or example.
-- Keep the layout (paragraphs, bold labels, bullets) and the question at the end.
-Reply with the rewritten answer only."""
-
-
-async def clear_answer(answer: str, class_level: str = "") -> str:
-    """The answer, rewritten once in simpler words when it is hard to follow. Never worse, never raises."""
-    if os.environ.get("ANSWER_CLARITY", "1").strip().lower() in ("0", "false", "off", "no"):
-        return answer
-    why = unclear(answer, class_level)
-    # Code blocks carry panels, and tables lose their shape in a rewrite.
-    if not why or "```" in answer or re.search(r"(?m)^\s*\|", answer):
-        return answer
-    from app.services import chat_service as cs
-
-    level = f"Class {_class_no(class_level)}"
-    try:
-        simple = await cs._call_mistral_async(
-            [
-                {"role": "system", "content": _REWRITE.format(level=level)},
-                {"role": "user", "content": f"What is hard in it: {'; '.join(why)}.\n\nANSWER:\n{answer}"},
-            ],
-            max_tokens=900,
-            empty_fallback="",
-            temperature=0.2,
-        )
-    except Exception as exc:
-        logger.warning("clear answer rewrite failed: %s", exc)
-        return answer
-    simple = (simple or "").strip()
-    if same_facts(answer, simple) and _hardness(simple, class_level) < _hardness(answer, class_level):
-        logger.info("answer simplified (%s)", "; ".join(why))
-        return simple
-    logger.info("simpler answer not used (%s)", "; ".join(why))
-    return answer

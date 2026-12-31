@@ -49,34 +49,6 @@ def test_explained_word_is_not_hard():
     assert ac._hard_words("The rays diverge after that.") == ["diverge"]
 
 
-@pytest.mark.parametrize(
-    "reply,used",
-    [
-        (CLEAR, True),
-        (CLEAR.replace("2 lanes", "3 lanes"), False),  # number changed
-        (CLEAR.replace("in Delhi ", ""), False),  # name lost
-        ("It is wide.", False),
-        (HARD, False),  # no simpler
-        ("", False),
-    ],
-)
-def test_rewrite_is_used_only_when_simpler_with_the_same_facts(monkeypatch, reply, used):
-    async def fake(*_a, **_k):
-        return reply
-
-    monkeypatch.setattr("app.services.chat_service._call_mistral_async", fake)
-    assert asyncio.run(ac.clear_answer(HARD, "CLASS_8")) == (reply if used else HARD)
-
-
-def test_clear_text_and_failures_cost_nothing(monkeypatch):
-    async def boom(*_a, **_k):
-        raise RuntimeError("busy")
-
-    monkeypatch.setattr("app.services.chat_service._call_mistral_async", boom)
-    assert asyncio.run(ac.clear_answer(CLEAR, "CLASS_8")) == CLEAR
-    assert asyncio.run(ac.clear_answer(HARD, "CLASS_8")) == HARD
-
-
 def test_why_is_said_only_when_safe():
     lesson = "Person 2 changes every 2nd locker."
 

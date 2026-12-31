@@ -7,7 +7,7 @@ import os
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.core.student_messages import ANSWER_NOT_IN_CHAPTER
+from app.core.student_messages import CHAT_LLM_BUSY
 from app.services import llm_client
 
 logger = logging.getLogger(__name__)
@@ -99,14 +99,14 @@ async def _call_mistral_async(
     *,
     max_tokens: int | None = None,
     feature: str = "chat",
-    empty_fallback: str = ANSWER_NOT_IN_CHAPTER,
+    empty_fallback: str = CHAT_LLM_BUSY,
     temperature: float | None = None,
     mode: str | None = None,
 ) -> str:
     """Non-blocking OpenAI-compatible chat completion (legacy name kept).
 
-    An empty completion is retried once before falling back — otherwise a transient
-    provider hiccup reaches the student as "I couldn't find this in your chapter".
+    An empty completion is retried once before falling back — a transient provider
+    hiccup must never reach the student as "I couldn't find this in your chapter".
     """
     attempts = max(1, _STREAM_ATTEMPTS)
     for attempt in range(1, attempts + 1):

@@ -64,12 +64,54 @@ vectorstore = None
 # never the shared default index (that leaked one student's PDF into everyone's answers).
 _USER_VECTORSTORES: "dict[int, object]" = {}
 _USER_VECTORSTORE_CAP = 200
+# Text of one PDF kept in the database (about 1,000 pages).
+_SAVED_PDF_CHARS = 3_000_000
+
+
+def _keep_pdf(user_id: int, store: object) -> None:
+    if len(_USER_VECTORSTORES) >= _USER_VECTORSTORE_CAP and user_id not in _USER_VECTORSTORES:
+        _USER_VECTORSTORES.pop(next(iter(_USER_VECTORSTORES)))
+    _USER_VECTORSTORES[user_id] = store
+
+
+def _saved_pdf(user_id: int):
+    """The student's PDF from the database, after a restart dropped it from memory."""
+    from langchain_core.documents import Document
+
+    from app.core.database import SessionLocal
+    from app.modules.student_learning import saved_state
+    from app.services.vector_service import InMemoryDocVectorStore
+
+    with SessionLocal() as db:
+        rows = saved_state.load(db, user_id, "pdf")
+    if not rows:
+        return None
+    return InMemoryDocVectorStore([Document(page_content=r["text"], metadata={"page": r.get("page") or 0}) for r in rows])
+
+
+def _save_pdf(user_id: int, docs: list) -> bool:
+    from app.core.database import SessionLocal
+    from app.modules.student_learning import saved_state
+
+    rows, room = [], _SAVED_PDF_CHARS
+    for d in docs:
+        # PostgreSQL text cannot hold NUL, which some PDFs contain.
+        text = (d.page_content or "").replace("\x00", "")
+        room -= len(text)
+        if room < 0:
+            break
+        rows.append({"text": text, "page": document_page(d)})
+    with SessionLocal() as db:
+        return saved_state.save(db, user_id, "pdf", rows)
 
 
 def _store_for_user(user_id: int | None):
     global vectorstore
     if user_id is not None and user_id in _USER_VECTORSTORES:
         return _USER_VECTORSTORES[user_id]
+    if user_id is not None and (saved := _saved_pdf(user_id)) is not None:
+        _keep_pdf(user_id, saved)
+        return saved
     if vectorstore is None:
         vectorstore = load_vector_store()
     return vectorstore
@@ -552,13 +594,13 @@ async def upload_pdf(
 
     try:
         docs = process_document(file_path)
-        if len(_USER_VECTORSTORES) >= _USER_VECTORSTORE_CAP and _current_user.id not in _USER_VECTORSTORES:
-            _USER_VECTORSTORES.pop(next(iter(_USER_VECTORSTORES)))
         # In-memory and per user: create_vector_store() writes into the shared Qdrant
         # "langchain" collection (or wipes the Chroma folder), which is not safe for uploads.
         from app.services.vector_service import InMemoryDocVectorStore
 
-        _USER_VECTORSTORES[int(_current_user.id)] = InMemoryDocVectorStore(docs)
+        user_id = int(_current_user.id)
+        _keep_pdf(user_id, InMemoryDocVectorStore(docs))
+        await asyncio.to_thread(_save_pdf, user_id, docs)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to process PDF: {e}")
     finally:

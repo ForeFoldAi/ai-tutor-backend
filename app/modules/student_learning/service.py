@@ -49,6 +49,7 @@ from app.modules.student_learning.schemas import (
 from app.modules.student_learning.tutor_chat_storage import (
     cap_threads,
     new_thread_id,
+    merge_messages,
     parse_chat_storage,
     sanitize_chat_messages,
     serialize_chat_storage,
@@ -461,11 +462,15 @@ def put_tutor_chat(
     assert_chapter_access(db, user, [chapter_id])
 
     cleaned = sanitize_chat_messages([m.model_dump() for m in payload.messages])
+    from app.modules.student_learning.saved_state import lock_student
+
+    # Read and write as one step: chat and voice, or two tabs, save the same record.
+    lock_student(db, user.id)
     row = db.scalar(
         select(StudentTutorChat).where(
             StudentTutorChat.user_id == user.id,
             StudentTutorChat.chapter_id == chapter_id,
-        )
+        ).execution_options(populate_existing=True)
     )
     now = datetime.now(UTC)
     now_iso = now.isoformat()
@@ -519,8 +524,7 @@ def put_tutor_chat(
         found = False
         for t in doc["threads"]:
             if t["id"] == thread_id:
-                if cleaned or payload.messages == []:
-                    t["messages"] = cleaned
+                t["messages"] = merge_messages(t.get("messages") or [], cleaned)
                 if not t.get("renamed"):
                     t["title"] = thread_title(t["messages"], fallback=t.get("title") or "Chat")
                 t["updated_at"] = now_iso

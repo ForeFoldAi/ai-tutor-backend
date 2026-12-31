@@ -1343,7 +1343,7 @@ async def chapter_aware_qa(
             # A post-processing failure must not throw away a good model answer.
             logger.warning("finalize_direct_answer failed, keeping raw answer: %s", exc)
     except FileNotFoundError:
-        answer = _best_chunk_fallback(effective_query, docs)
+        answer = _busy_with_book(effective_query, docs)
     except Exception as exc:
         logger.error("Mistral call failed: %s: %s", type(exc).__name__, exc)
         answer = CHAT_LLM_BUSY
@@ -1539,6 +1539,40 @@ async def _match_ncert_answer(
     if meta is not None:
         meta["ncert_answer_match"] = False
     return answer
+
+
+async def _continue_correctly(
+    messages: list[dict], sent: str, held: str, policy, token_limit: int | None
+) -> str:
+    """The rest of an answer whose next step was wrong. ``sent`` has reached the student already."""
+    from app.services.equation_check import check_equations, correction_note
+    from app.services.live_check import rest_of_answer
+
+    report = check_equations(sent + held)
+    # Numbers put right where that is safe; used when the second try is no better.
+    fixed = report.text[len(sent):] if report.text.startswith(sent) else held
+    if report.ok:
+        return fixed
+    note = (
+        f"{correction_note(report)}\n\nThe student already has everything up to here:\n"
+        f"\"{sent.strip()[-300:]}\"\nWrite only what comes after it, correctly. Do not repeat it."
+    )
+    try:
+        again = await _cs()._call_mistral_async(
+            list(messages) + [{"role": "assistant", "content": sent + held}, {"role": "user", "content": note}],
+            max_tokens=token_limit,
+            empty_fallback="",
+            temperature=0.0,
+            mode="reason" if policy.mode == "fast" else policy.mode,
+        )
+    except Exception as exc:
+        logger.warning("corrected continuation failed: %s", exc)
+        return fixed
+    again = rest_of_answer(sent, again or "")
+    second = check_equations(sent + again)
+    if again.strip() and len(second.wrong) < len(report.wrong) and second.text.startswith(sent):
+        return second.text[len(sent):]
+    return fixed
 
 
 async def _verified_answer(
@@ -2698,14 +2732,20 @@ async def chapter_aware_qa_stream(
         count = requested_count(query)
         # "In three sentences": held and trimmed — a fourth "Does that help?" breaks the request.
         sentence_cap = count[0] if count and count[1] == "sentences" else 0
-        # Phase 3 #15: a spoken maths answer is held until its equations are verified —
-        # once a wrong number is spoken it can't be taken back.
-        hold_for_check = bool(
-            voice_live_teaching
-            and policy.thinks
-            and _is_mathematics_subject(subject_name)
-            and os.environ.get("VOICE_HOLD_MATH_UNTIL_CHECKED", "1") not in ("0", "false", "no")
+        from app.services.answer_key import official_answer_from_messages
+        from app.services.live_check import LiveCheck
+
+        # Every sentence is checked before it goes out. Held whole only when it can be judged only
+        # whole: against the book's official answer, or cut to the sentence count asked for.
+        live = LiveCheck(
+            query=query,
+            verdict=check_in,
+            docs=docs,
+            chapter_ids=chapter_ids,
+            chapter_names=chapter_names,
+            hold=bool(sentence_cap or (policy.thinks and official_answer_from_messages(messages))),
         )
+        told_checking = False
         opening = ""
         finish: dict[str, Any] = {}
         async for token in _cs()._stream_mistral_async(
@@ -2732,9 +2772,14 @@ async def chapter_aware_qa_stream(
                 continue
             if lead_pending:
                 token, lead_pending = BRIDGE_LEAD + " " + token, False
-            full_answer.append(token)
-            if sentence_cap or hold_for_check:
+            token = await live.feed(token)
+            if live.holding and not told_checking and emit_status:
+                told_checking = True
+                await emit_status({"type": "status", "stage": "checking"})
+                yield ""
+            if not token:
                 continue
+            full_answer.append(token)
             await _maybe_emit_bootstrap_images("".join(full_answer))
             shown = True
             yield token
@@ -2749,14 +2794,30 @@ async def chapter_aware_qa_stream(
         if tail.strip():
             if lead_pending:
                 tail, lead_pending = BRIDGE_LEAD + " " + tail, False
-            full_answer.append(tail)
-            if not sentence_cap and not hold_for_check:
+            if finish.get("reason") == "length":
+                from app.services.arithmetic_check import trim_incomplete_tail
+
+                so_far = live.sent + live.held
+                whole = trim_incomplete_tail(so_far + tail)
+                tail = whole[len(so_far):] if whole.startswith(so_far) else ""
+            tail = await live.feed(tail)
+            if tail:
+                full_answer.append(tail)
                 yield tail
+
+        async def _put_right(sent: str, held: str) -> str:
+            if sent.strip():
+                return await _continue_correctly(messages, sent, held, policy, voice_token_limit)
+            whole = await _verified_answer(
+                messages, held, policy, voice_token_limit, subject_name, meta=voice_metadata_out
+            )
+            return _first_sentences(whole, sentence_cap) if sentence_cap else whole
+
+        rest = await live.finish(_put_right)
+        if rest:
+            full_answer.append(rest)
+            yield rest
         answer_text = "".join(full_answer)
-        if sentence_cap and answer_text.strip():
-            answer_text = _first_sentences(answer_text, sentence_cap)
-            if not hold_for_check:  # held maths is sent once, after its check below
-                yield answer_text
         llm_ok = bool((answer_text or "").strip()) and answer_text.strip() != BRIDGE_LEAD
         if llm_ok and finish.get("reason") == "length":
             logger.warning("answer hit the token limit (%s): %r", voice_token_limit, (query or "")[:80])
@@ -2784,12 +2845,8 @@ async def chapter_aware_qa_stream(
                     fb = book + (
                         " I'm a little slow right now, so ask again in a moment for a fuller explanation."
                     )
-            if fb.strip():
-                answer_text = fb
-                yield fb
-            else:
-                answer_text = ANSWER_NOT_IN_CHAPTER
-                yield ANSWER_NOT_IN_CHAPTER
+            answer_text = fb
+            yield fb
         if not voice_live_teaching:
             original_len = len(answer_text)
             try:
@@ -2814,53 +2871,17 @@ async def chapter_aware_qa_stream(
                     pass
             except Exception as exc:
                 logger.warning("Stream answer finalize failed: %s", exc)
-        from app.services.chapter_scope import scrub_wrong_premise_echo
-
-        answer_text = scrub_wrong_premise_echo(
-            answer_text,
-            effective_query,
-            docs=docs,
-            chapter_names=chapter_names,
-        )
-        from app.services.arithmetic_check import fix_arithmetic_claims
-
-        from app.services.arithmetic_check import trim_incomplete_tail
-
-        checked = trim_incomplete_tail(fix_arithmetic_claims(answer_text))
         if llm_ok:
-            checked = await _verified_answer(
-                messages,
-                checked,
-                policy,
-                voice_token_limit,
-                subject_name,
-                # A spoken answer already out can only have numbers corrected; a held one can be re-solved.
-                regenerate=not voice_live_teaching or hold_for_check,
-                meta=voice_metadata_out,
+            # Already checked sentence by sentence; this only records the result for the "checked" tick.
+            await _verified_answer(
+                messages, answer_text, policy, voice_token_limit, subject_name,
+                regenerate=False, meta=voice_metadata_out,
             )
         if voice_metadata_out is not None and math_override and voice_metadata_out.get("equations_verified") is not False:
             voice_metadata_out["math_engine_solved"] = True  # the final answer came from SymPy
-        if llm_ok and not voice_live_teaching and answer_type not in ("quiz", "mcq", "quiz_feedback", "cite", "greeting"):
-            from app.services.answer_clarity import clear_answer
-
-            checked = await clear_answer(checked, class_level or "")
-        unscrubbed = checked
-        checked = scrub_false_praise(checked, check_in, query)
         turn_flags: dict = dict(voice_metadata_out or {})
-        if checked != unscrubbed:
+        if live.praise_removed:
             turn_flags["false_praise_removed"] = True
-        if chapter_ids:
-            from app.services.chat_service.images import scrub_unknown_figure_cites
-
-            checked = await asyncio.to_thread(
-                lambda: scrub_unknown_figure_cites(checked, chapter_ids, question=query)
-            )
-        if hold_for_check and llm_ok and checked.strip():
-            yield checked  # verified — now it can be spoken
-        if checked != answer_text:
-            answer_text = checked
-            if emit_clean_answer:
-                await emit_clean_answer(answer_text)
         if llm_ok:
             from app.services.problem_log import log_turn
 
@@ -3087,7 +3108,7 @@ async def chapter_aware_qa_stream(
                         agent_mode=agent_mode,
                     )
     except FileNotFoundError:
-        fb = _best_chunk_fallback(query, docs)
+        fb = VOICE_RETRY_LINE if voice_mode else _busy_with_book(query, docs)
         last_imgs = requested_figs or await _retrieve_images_for_answer(fb, llm_ok=False)
         if emit_related_images:
             await emit_related_images(last_imgs)
