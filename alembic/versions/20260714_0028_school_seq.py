@@ -31,7 +31,7 @@ def upgrade() -> None:
     op.execute(sa.text("CREATE SEQUENCE IF NOT EXISTS schools_seq_seq OWNED BY schools.seq"))
     op.execute(
         sa.text(
-            "SELECT setval('schools_seq_seq', COALESCE((SELECT MAX(seq) FROM schools), 0))"
+            "SELECT setval('schools_seq_seq', COALESCE((SELECT MAX(seq) FROM schools), 0) + 1, false)"
         )
     )
     op.alter_column(
