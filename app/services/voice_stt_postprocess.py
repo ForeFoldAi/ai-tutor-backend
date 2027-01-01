@@ -280,9 +280,12 @@ def postprocess_voice_transcript(text: str, *, subject_name: str = "") -> str:
         out = re.sub(r"\bper\s+cent\b", "%", out, flags=re.I)
         out = re.sub(r"\bpercent(?:age)?\b", "%", out, flags=re.I)
         out = re.sub(r"\bequals?\b", "=", out, flags=re.I)
-        out = re.sub(r"\bplus\b", "+", out, flags=re.I)
-        out = re.sub(r"\bminus\b", "-", out, flags=re.I)
-        out = re.sub(r"\btimes\b", "*", out, flags=re.I)
+        from app.services.answer_match import _ONES, _SCALES, _TENS
+
+        # Only between two values: "Why minus into minus is plus?" became "y - into - is +".
+        value = rf"(?:[\w.]*\d[\w.]*|[a-z]|{'|'.join([*_ONES, *_TENS, *_SCALES])})"
+        for word, sign in (("plus", "+"), ("minus", "-"), ("times", "*")):
+            out = re.sub(rf"(?<=\b)({value}[)²³]?\s+){word}(?=\s+[(√]?{value}\b)", rf"\g<1>{sign}", out, flags=re.I)
 
     words = out.split()
     fixed: list[str] = []

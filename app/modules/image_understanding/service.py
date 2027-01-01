@@ -33,7 +33,7 @@ from app.modules.image_understanding.intent import detect_intent
 from app.modules.image_understanding.ocr.schemas import OCRResult
 from app.modules.image_understanding.ocr.service import run_ocr
 from app.modules.image_understanding.preprocessing import preprocess_image
-from app.modules.image_understanding.prompts import build_retrieval_query, build_tutor_prompt_block
+from app.modules.image_understanding.prompts import READER_BUSY, build_retrieval_query, build_tutor_prompt_block
 from app.modules.image_understanding.quality import assess_quality
 from app.modules.image_understanding.routing import Task, decide
 from app.modules.image_understanding.schemas import (
@@ -440,7 +440,7 @@ async def _analyze(
         elif _ocr_usable(ocr):
             result = _result_from_ocr(ocr, subject_name=subject_name, degraded=True)
         else:
-            result = _unclear_result(UNCLEAR_REASON)
+            result = _unclear_result(READER_BUSY if failure == "vision_error" else UNCLEAR_REASON)
 
     result.image_quality = quality
     result.ocr_confidence = ocr.average_confidence if ocr is not None and not ocr.error else None

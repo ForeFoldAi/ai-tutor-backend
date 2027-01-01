@@ -1235,7 +1235,11 @@ def active_topic_lesson_block(lesson_context: str | None) -> str:
         "ACTIVE TOPIC LESSON (answer the side question using chapter context; "
         "do not invent that the topic has no steps — the lesson plan below is the teaching structure):\n"
         + text[:4000]
-        + "\nHOW TO END: the app asks the lesson question right after your reply. End on a statement. Do NOT end "
+        + "\nReply ONLY to the student's last words, in 1 to 3 short sentences. Do not retell or sum up the step unless they ask for that. "
+        "If they are bored, tired or back from a break: one warm sentence, then at most one fun fact or small puzzle-like fact about this step; "
+        "never ask them how to make it better. If they say it is hard: one small, easier piece of this step. "
+        "Never give away the answer to the lesson question still open, and never start another step: the app does that."
+        "\nHOW TO END: the app asks the lesson question right after your reply. End on a statement. Do NOT end "
         "with any question, check-in, guess prompt or offer (no \"Ready to try one?\", no \"Can you guess...?\"). "
         "This overrides every other instruction about ending with a question."
     )

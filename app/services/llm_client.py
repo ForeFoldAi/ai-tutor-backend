@@ -31,6 +31,7 @@ from app.config import (
     llm_base_url_for,
     llm_fallback_for,
     llm_model_for,
+    llm_spare_model_for,
     model_chat_template_params,
     model_extra_params,
 )
@@ -61,7 +62,7 @@ _RETRY_WAITS_SEC = (2.0, 5.0, 15.0)
 # "vision" retries are owned by image_understanding/vision.py (VISION_MAX_RETRIES) to avoid nesting.
 _NO_RETRY_FEATURES = frozenset({"image_select", "voice_affect", "voice_understanding", "vision"})
 # Concurrent answers per process. Raise on a paid tier; 429s still back everyone off via cooldown.
-_LLM_MAX_CONCURRENCY = max(1, int(os.environ.get("LLM_MAX_CONCURRENCY", "8")))
+_LLM_MAX_CONCURRENCY = max(1, int(os.environ.get("LLM_MAX_CONCURRENCY", "20")))
 # Side-car calls get their own single slot so they never delay a student's answer.
 _SIDE_FEATURES = frozenset({"image_select", "voice_affect", "voice_understanding"})
 # Minimum gap between request *starts* (not durations) across the process.
@@ -84,9 +85,16 @@ def _async_state() -> tuple[httpx.AsyncClient, asyncio.Semaphore, asyncio.Semaph
     loop = asyncio.get_running_loop()
     state = _loop_state.get(loop)
     if state is None:
-        client = httpx.AsyncClient(timeout=120.0, transport=_TRANSPORT)
+        # Kept open between turns: a new secure connection makes the student wait longer.
+        limits = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=120)
+        client = httpx.AsyncClient(timeout=120.0, transport=_TRANSPORT, limits=limits)
         state = _loop_state[loop] = (client, asyncio.Semaphore(_LLM_MAX_CONCURRENCY), asyncio.Semaphore(1))
     return state
+
+
+async def warm(feature: str) -> None:
+    """Open the connection before the first question. Costs no tokens."""
+    await _async_state()[0].head(llm_base_url_for(feature), timeout=5.0)
 
 
 def _async_slot(feature: str) -> asyncio.Semaphore:
@@ -471,29 +479,30 @@ class ThinkFilter:
         return rest
 
 
-def _key_targets(base_url: str, keys: list[str], model: str) -> list[dict[str, str]]:
+def _key_targets(base_url: str, keys: list[str], model: str, scope: str = "") -> list[dict[str, str]]:
     """One target per API key (round-robin start, rate-limited keys last)."""
+    scope = scope or base_url
     return [
         {
-            "name": f"{base_url}#{key_pool.label(k)}",
-            "scope": base_url,
+            "name": f"{scope}#{key_pool.label(k)}",
+            "scope": scope,
             "base_url": base_url,
             "key": k,
             "model": model,
         }
-        for k in key_pool.ordered(base_url, keys)
+        for k in key_pool.ordered(scope, keys)
     ]
 
 
 def _targets(feature: str) -> list[dict[str, str]]:
     """Every primary key that is usable now or within a moment, then the secondary's keys."""
-    primary = _key_targets(llm_base_url_for(feature), llm_key_pool_for(feature), llm_model_for(feature))
+    primary = _key_targets(llm_base_url_for(feature), llm_key_pool_for(feature), llm_model_for(feature), _limit_scope(feature))
     soon = [t for t in primary if key_pool.seconds_until_ready(t["scope"], t["key"]) <= _PRIMARY_WAIT_SEC]
     parked = [t for t in primary if t not in soon]
     out = soon
     fb = llm_fallback_for(feature)
     if fb and fb["key"]:
-        hard = ANSWER_MODE.get() == "hard" and _hard_routing_on()
+        hard = ANSWER_MODE.get() == "hard" and _hard_routing_on() and feature != "chat_chapter"  # its backup is no stronger
         secondary = _key_targets(
             fb["base_url"], fb.get("keys") or [fb["key"]], fb["model"] if hard else _failover_model(fb["model"])
         )
@@ -505,6 +514,11 @@ def _targets(feature: str) -> list[dict[str, str]]:
         # the primary stays behind it as the failover.
         out = secondary + out if hard else out + secondary
         parked = parked + dead
+    spare = llm_spare_model_for(feature)
+    if spare:
+        base = llm_base_url_for(feature)
+        extra = _key_targets(base, llm_key_pool_for(feature), spare, f"{base}#{spare}")
+        out = out + [t for t in extra if key_pool.seconds_until_ready(t["scope"], t["key"]) <= _PRIMARY_WAIT_SEC]
     # Long rate-limited keys are a last resort: the secondary answers before we retry them.
     return out + parked
 
@@ -559,8 +573,8 @@ async def _send_with_retries(
     skip_scopes: set[str] = set()
     for attempt in range(attempts):
         target = targets[attempt % len(targets)]
-        scope = target.get("scope", target["base_url"])
-        others_left = any(t.get("scope", t["base_url"]) not in skip_scopes for t in targets)
+        scope = target["base_url"]  # the spare model shares its provider's outage
+        others_left = any(t["base_url"] not in skip_scopes for t in targets)
         if scope in skip_scopes and others_left and attempt + 1 < attempts:
             continue
         await slot.acquire()
@@ -700,19 +714,48 @@ async def stream(
 
 
 def seconds_until_available(feature: str) -> float:
-    """Seconds until some key for ``feature`` may be used again (0 = now)."""
-    base = llm_base_url_for(feature)
-    return min((key_pool.seconds_until_ready(base, k) for k in llm_key_pool_for(feature)), default=0.0)
+    """Seconds until some key for ``feature``, or its backup provider, may be used again (0 = now)."""
+    base = _limit_scope(feature)
+    waits = [key_pool.seconds_until_ready(base, k) for k in llm_key_pool_for(feature)]
+    fb = llm_fallback_for(feature)
+    if fb and fb["key"]:
+        waits += [key_pool.seconds_until_ready(fb["base_url"], k) for k in fb.get("keys") or [fb["key"]]]
+    return min(waits, default=0.0)
 
 
 def _limit_scope(feature: str) -> str:
     """Whose rate limit a call counts against. Groq limits each model on its own, so the lesson
     editor running out must not park the keys students' chats use."""
     base = llm_base_url_for(feature)
-    return f"{base}#{llm_model_for(feature)}" if feature == "lesson_clarity" else base
+    return f"{base}#{llm_model_for(feature)}" if feature in ("lesson_clarity", "voice_front") else base
 
 
-def complete_sync(
+def complete_sync(messages: list[dict[str, Any]], *, feature: str = "lesson", **kw: Any) -> str:
+    """One whole reply. When the provider is out of requests (Groq gives 100 a day), its backup answers:
+    a lesson nobody had opened yet used to fail until the next day."""
+    try:
+        return _complete_sync_primary(messages, feature=feature, **kw)
+    except httpx.HTTPStatusError as exc:
+        fb = llm_fallback_for(feature) if feature != "vision" and exc.response.status_code in _RETRY_STATUSES else None
+        if not fb or not fb["key"]:
+            raise
+        target = _key_targets(fb["base_url"], fb.get("keys") or [fb["key"]], _failover_model(fb["model"]))[0]
+        body = _payload(messages, feature=feature, max_tokens=kw.get("max_tokens"), temperature=kw.get("temperature"))
+        logger.warning("LLM sync feature=%s: answered by the backup %s", feature, fb["name"])
+        with _sync_gate:
+            resp = _sync_client.post(
+                f"{target['base_url'].rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {target['key']}", "Content-Type": "application/json"},
+                json=_target_body(body, target),
+                timeout=kw.get("timeout") or 180.0,
+            )
+        if resp.is_error:
+            key_pool.cool(target["scope"], target["key"], 30.0)
+            raise exc
+        return _content_from_response(resp.json())
+
+
+def _complete_sync_primary(
     messages: list[dict[str, Any]],
     *,
     feature: str = "lesson",
@@ -780,7 +823,11 @@ def complete_sync(
 
 # ponytail: self-check only; ceiling = import-time assert, upgrade = pytest if suite grows
 def _self_check() -> None:
+    from app.config import _provider_for
+
     for feat in ("chat", "voice", "assistant"):
+        if _provider_for(feat) != LLM_PROVIDER:
+            continue  # sent to the other provider on purpose (LLM_CHAT_PROVIDER=secondary)
         assert llm_model_for(feat) == LLM_MODEL, f"default override leak for {feat}"
         assert llm_base_url_for(feat) == LLM_BASE_URL, f"default base leak for {feat}"
         assert llm_api_key_for(feat) == LLM_API_KEY, f"default key leak for {feat}"

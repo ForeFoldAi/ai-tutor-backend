@@ -175,5 +175,4 @@ def scrub_false_praise(answer: str, v: CheckVerdict | None, student: str = "", *
     logger.warning("[ANSWER_GUARD] removed praise for a wrong answer")
     if not lead:
         return out
-    opening = "Not quite — let's check that again."
-    return f"{opening} {out}".strip() if out else f"{opening} Work it out once more, step by step."
+    return f"Not quite. {out}" if out else "Not quite. Let us work it out together."

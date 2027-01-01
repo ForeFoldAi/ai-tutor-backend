@@ -86,7 +86,7 @@ _QUIZ_INTENT = re.compile(
 )
 _CLOSING = re.compile(
     r"\b(thank\s*you|thanks|thank\s*u|okay?\s*,?\s*got\s+it|i\s+understand\s+now|"
-    r"that'?s\s+all|i'?m\s+done|no\s+more\s+questions?|bye|goodbye|see\s+you)\b",
+    r"that'?s\s+all|i'?m\s+done|no\s+more\s+questions?|bye|goodbye|(?<!\bto\s)see\s+you)\b",
     re.I,
 )
 

@@ -103,6 +103,9 @@ class _CachedEmbeddings(Embeddings):
         return out  # type: ignore[return-value]
 
 
+_embedding_lock = threading.Lock()
+
+
 def is_embedding_model_loaded() -> bool:
     """True when HuggingFace embeddings are already in memory (no load triggered)."""
     return _embedding_model is not None
@@ -113,6 +116,13 @@ def _get_embedding_model():
     Lazily create embeddings to avoid crashing server startup when the
     HF Hub is blocked/unavailable.
     """
+    if _embedding_model is not None:
+        return _embedding_model
+    with _embedding_lock:  # a question during start-up waits for the load, never starts a second one
+        return _load_embedding_model()
+
+
+def _load_embedding_model():
     global _embedding_model
     if _embedding_model is not None:
         return _embedding_model

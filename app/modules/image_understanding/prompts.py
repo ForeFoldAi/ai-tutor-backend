@@ -6,6 +6,8 @@ import json
 
 from app.modules.image_understanding.schemas import ImageUnderstandingResult
 
+READER_BUSY = "The photo reader did not answer; nothing is known about the photo itself."
+
 VISION_SYSTEM_PROMPT = """You are an educational vision analyst for a school AI Tutor.
 Analyze the student-uploaded study image carefully.
 Return ONLY valid JSON matching this schema (no markdown fences):
@@ -90,6 +92,9 @@ def build_tutor_prompt_block(
     intent: str,
     low_confidence: bool,
 ) -> str:
+    if result.reason == READER_BUSY:
+        return ("IMAGE UNDERSTANDING: " + READER_BUSY + "\nYou have not seen the photo, so do not guess what is in it and do not say the photo is unclear. "
+                "Tell the student kindly that photo reading is busy just now and their photo is fine. Ask them to type the question here, or to send the photo again after some time.")
     if result.status == "unclear":
         return "\n".join(
             [

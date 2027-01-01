@@ -236,10 +236,11 @@ def _startup() -> None:
 
     def _warm_embeddings():
         try:
-            from app.services.voice_performance import warm_embeddings_sync
+            from app.services.voice_performance import warm_embeddings_sync, warm_turn_sync
 
             if warm_embeddings_sync():
                 logger.info("BGE embeddings pre-warmed for voice RAG")
+                warm_turn_sync()
         except Exception as exc:
             logger.warning("Embedding pre-warm failed (non-fatal): %s", exc)
 
@@ -1157,6 +1158,7 @@ async def chapter_chat_stream(
                             "affect_primary",
                             "affect_trajectory",
                             "quiz_expected",
+                            "timing",
                             "sources",
                             "grounded",
                             "llm_failed",

@@ -59,7 +59,7 @@ class LiveCheck:
         text = scrub_wrong_premise_echo(
             fix_arithmetic_claims(body), self.query, docs=self.docs, chapter_names=self.chapter_names
         )
-        kept = scrub_false_praise(text, self.verdict, self.query, lead=not self.praise_removed)
+        kept = scrub_false_praise(text, self.verdict, self.query, lead=not self.praise_removed and not re.search(r"\bnot\b", self.sent, re.I))
         if kept != text:
             self.praise_removed = True
         text = kept

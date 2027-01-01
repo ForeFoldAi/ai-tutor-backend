@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -37,11 +37,16 @@ def learning_overview(
 @router.post("/sessions/start", response_model=SessionStartResponse)
 def start_learning_session(
     payload: SessionStartRequest,
+    background: BackgroundTasks,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
 ):
     result = learning_service.start_session(db, current_user, payload)
     db.commit()
+    if payload.chapter_id:
+        from app.services.image_service.caption_search import warm_chapter
+
+        background.add_task(warm_chapter, payload.chapter_id)
     return result
 
 

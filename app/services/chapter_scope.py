@@ -659,7 +659,8 @@ def scrub_wrong_premise_echo(
             return sentence
         for term in sorted(planted, key=len, reverse=True):
             sentence = re.sub(rf"\b{re.escape(term)}\b", "that topic", sentence, flags=re.I)
-        return re.sub(r"(?:that topic\s*){2,}", "that topic ", sentence, flags=re.I)
+        sentence = re.sub(r"(?:that topic\s*){2,}", "that topic ", sentence, flags=re.I)
+        return re.sub(r"^(\W*)that topic", r"\1That topic", sentence)
 
     return "".join(_scrub(s) for s in _SENTENCE_SPLIT_RE.split(text)).strip()
 

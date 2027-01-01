@@ -32,6 +32,7 @@ from app.services.lesson_scene import WORD_TEMPLATES
 from app.services.lesson_scene_solve import auto_scene
 from app.services.lesson_scene_verify import scene_problems
 from app.services.lesson_scene_verify import verify_plan
+from app.services.lesson_board import fit_boards, missing as boards_missing, write_boards
 from app.services.lesson_worked import WORKED_PASS, add_worked, fit_worked, needs_worked
 from app.services.lesson_clarity import CLARITY_PASS, clarify_plan, clarity_failed
 from app.services.open_ask import grade_open_ask, is_open_ask
@@ -1728,6 +1729,50 @@ def clear_plan(plan: dict, source: str, *, upload_id: str, topic_title: str, cla
     return plan
 
 
+_BOARD_WAIT_SEC = 8.0
+
+
+def with_boards(plan: dict, source: str, *, upload_id: str, topic_title: str, class_level: str, subject_name: str) -> dict:
+    """The plan with its screen boards (lesson_board), written once per saved lesson. Waits a few seconds at most:
+    a slow AI finishes in the background, and the student sees the plain wording this time."""
+    key = _plan_key(upload_id, topic_title, source)
+    hit = _load(key) or {}
+    saved = {i: st["board"] for i, st in enumerate((hit.get("plan") or {}).get("steps") or []) if st.get("board")}
+
+    def merged(boards: dict[int, dict], base: dict) -> dict:
+        return {**base, "steps": [{**st, **({"board": boards[i]} if i in boards else {})} for i, st in enumerate(base["steps"])]}
+
+    plan = merged(saved, plan)
+    with _locks_guard:
+        if not boards_missing(plan, subject_name) or f"board:{key}" in _finishing:
+            return plan
+        _finishing.add(f"board:{key}")
+    box: dict[int, dict] = {}
+
+    def work() -> None:
+        try:
+            from app.services.llm_client import complete_sync
+
+            boards, notes = write_boards(plan, class_level, subject_name, complete_sync)
+            logger.info("[LESSON] %r boards: %d written, %s", topic_title, sum(bool(b["text"]) for b in boards.values()), notes)
+            box.update(boards)
+            with _lock_for(key):
+                now = _load(key) or {}
+                if boards and now.get("plan"):  # a board whose step was reworded meanwhile is dropped by its "of"
+                    _save(key, {**now, "plan": merged(boards, now["plan"])})
+        except Exception as exc:  # noqa: BLE001 - the plain wording still teaches
+            logger.warning("[LESSON] boards skipped: %s", exc)
+        finally:
+            with _locks_guard:
+                _finishing.discard(f"board:{key}")
+
+    thread = threading.Thread(target=work, name="lesson-board", daemon=True)
+    thread.start()
+    if not saved:  # a few steps still without a board are not worth a wait at every opening
+        thread.join(_BOARD_WAIT_SEC)
+    return merged(dict(box), plan)
+
+
 _finishing: set[str] = set()
 
 
@@ -1862,7 +1907,11 @@ def build_topic_lesson(
         plan, source, upload_id=str(cid), topic_title=titles[topic_index],
         class_level=class_level, subject_name=subject_name, complete=complete,
     )
-    plan = fit_worked(fit_step_figures(plan, figures), subject_name)
+    if complete is None:
+        plan = with_boards(
+            plan, source, upload_id=str(cid), topic_title=titles[topic_index], class_level=class_level, subject_name=subject_name
+        )
+    plan = fit_boards(fit_worked(fit_step_figures(plan, figures), subject_name))
     plan = drop_unmatched_interactives(plan, titles[topic_index], class_level, subject_name)
     return {
         "topic_index": topic_index,
@@ -1989,6 +2038,11 @@ def _plain(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9.]+", (text or "").lower())).strip(" .")
 
 
+def _signs(text: str) -> str:
+    """The maths signs _plain leaves out: "-2" was marked right for "2"."""
+    return "".join(re.findall(r"[-+*/^<>=√%]|[²³]", (text or "").translate(str.maketrans("−–×÷", "--*/")))).lstrip("+")
+
+
 async def grade_check(question: str, expected: str, answer: str, lesson: str = "") -> str:
     """The grade alone (see grade_answer)."""
     return (await grade_answer(question, expected, answer, lesson))[0]
@@ -2004,7 +2058,7 @@ async def grade_answer(question: str, expected: str, answer: str, lesson: str = 
     # "Write one expression using 1, 2, 3, 4": the saved answer is one of many right ones.
     if exact := grade_open_ask(question, answer):
         return exact, ""
-    if _plain(expected) and _plain(expected) == _plain(answer):
+    if _plain(expected) and _plain(expected) == _plain(answer) and _signs(expected) == _signs(answer):
         return "CORRECT", ""
     note = "\nThe expected answer is only one example: any answer that fits the question is CORRECT." if is_open_ask(question) else ""
     told = f"Lesson: {lesson}\n" if lesson else ""
@@ -2025,7 +2079,10 @@ async def grade_answer(question: str, expected: str, answer: str, lesson: str = 
         logger.warning("[LESSON] grade_check failed: %s", exc)
         return "UNCERTAIN", ""
     grade = _read_grade(raw)
-    return grade, _read_why(raw, expected, f"{lesson} {question} {answer}") if grade == "INCORRECT" else ""
+    why = _read_why(raw, expected, f"{lesson} {question} {answer}") if grade == "INCORRECT" else ""
+    # "64 is 4 cubed" as the reason tells the answer (4) before the second try.
+    told = _numbers(why) & _numbers(expected) - _numbers(question) - _numbers(answer)
+    return grade, "" if told else why
 
 
 def _read_why(raw: str, expected: str, known: str) -> str:

@@ -61,3 +61,10 @@ def test_real_speech_accepted():
         assert is_meaningful_voice_transcript(word), word
     for noise in ("Um.", "uh", "Oh.", "Mm", "the", "K."):
         assert not is_meaningful_voice_transcript(noise), noise
+
+
+def test_sign_words_stay_words_without_a_number():
+    assert postprocess_voice_transcript("Why minus into minus is plus?", subject_name="Mathematics") == "Why minus into minus is plus?"
+    assert postprocess_voice_transcript("five plus two", subject_name="Mathematics") == "five + two"
+    assert postprocess_voice_transcript("one doubt, why minus into minus", subject_name="Mathematics") == "one doubt, why minus into minus"
+    assert postprocess_voice_transcript("what is 7 times 8 minus x", subject_name="Mathematics") == "what is 7 * 8 - x"

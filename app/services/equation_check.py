@@ -44,6 +44,7 @@ except Exception:  # pragma: no cover
     sympy = None  # type: ignore[assignment]
 
 _VARS = "xyzabnmpqt"
+_SUP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
 _UNITS = (
     r"(?:sq\.?\s*(?:cm|m|km|mm)|cm²|cm³|m²|m³|km²|mm²|cm2|cm3|m2|m3|km/h|km|cm|mm|kg|mg|ml|"
     r"litres?|liters?|metres?|meters?|grams?|rupees|rs\.?|paise|hours?|hrs?|minutes?|mins?|"
@@ -58,7 +59,7 @@ _RUN_RE = re.compile(
     # 2ab, ab², (ab): a variable product — never a bare English word like "at" / "an".
     rf"(?<=[\d)])[{_VARS}]{{2,3}}(?![A-Za-z])|(?<![A-Za-z])[{_VARS}]{{2,3}}(?=\s*[\^²³(])|"
     rf"(?<=[+\-−*×=(]\s)[{_VARS}]{{2,3}}(?=\s*[+\-−*×=)])|"
-    r"[+\-−–*/^()×✕÷·=√²³%{}\[\]]|[ \t])+",
+    r"[+\-−–*/^()×✕÷·=√²³⁰¹⁴⁵⁶⁷⁸⁹⁻%{}\[\]]|[ \t])+",
     re.I,
 )
 _LITERAL_RE = re.compile(
@@ -87,12 +88,13 @@ def _normalize(side: str) -> str:
         s = re.sub(r"\\d?frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", s)
         s = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", s)
     s = re.sub(r"√\s*(\d+(?:\.\d+)?|\([^()]*\))", r"sqrt(\1)", s)
-    s = s.replace("²", "^2").replace("³", "^3")
+    s = re.sub("[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+", lambda m: "^(" + m[0].translate(_SUP) + ")", s)
     s = re.sub(r"\\times|\\cdot|[×✕·]", "*", s)
     s = re.sub(r"\\div|÷", "/", s)
     s = s.replace("−", "-").replace("–", "-")
     s = re.sub(r"(?<=\d)\s+x\s+(?=\d)", "*", s)  # "3 x 4" is a product, not a variable
     s = re.sub(r"(?<=\d),(?=\d{2,3}\b)", "", s)  # 1,00,000 / 1,000
+    s = re.sub(r"(?<![\d./^])(\d+)\s+(\d+/\d+)(?!\d)", r"(\1+\2)", s)  # 7 1/2 is seven and a half
     s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", s)
     s = s.replace("{", "(").replace("}", ")").replace("[", "(").replace("]", ")")
     return s.strip()
@@ -114,6 +116,8 @@ def _parse(side: str):
 
 
 def _is_literal(side: str) -> bool:
+    if re.search(r"\d\s+\d", side):
+        return False  # a mixed number: too many ways to write it back
     core = re.sub(r"\\[()\[\]]|\$|\*\*|\s", "", side)
     core = re.sub(rf"{_UNITS}$", "", core, flags=re.I)
     return bool(core) and bool(_LITERAL_RE.fullmatch(core))
@@ -181,8 +185,13 @@ def check_equations(text: str) -> EquationReport:
     report = EquationReport(text=text or "")
     if sympy is None or not text or "=" not in text or not re.search(r"\d", text):
         return report
+    from app.services.arithmetic_check import hide_list_dashes
+
     try:
-        return _check(report)
+        report.text = hide_list_dashes(text)
+        report = _check(report)
+        report.text = report.text.replace("\x00", "-")
+        return report
     except Exception as exc:  # never break an answer over a checker bug
         logger.warning("equation_check failed: %s", exc)
         return EquationReport(text=text)
@@ -196,6 +205,9 @@ def _check(report: EquationReport) -> EquationReport:
         run = m.group(0)
         if run.count("=") < 1 or not re.search(r"\d", run):
             continue
+        before = text[text.rfind("\n", 0, m.start()) + 1 : m.start()].rstrip()
+        if run.lstrip()[:1] in "+-−–×÷*/·" and before and before[-1] not in "=(:,;":
+            continue  # "29 gaps + 1 = 30": the sum starts before the word, so "+ 1" is not its left side
         # Split on "=" keeping offsets (ignore "==", "<=", ">=").
         if re.search(r"==|[<>]=|=[<>]", run):
             continue

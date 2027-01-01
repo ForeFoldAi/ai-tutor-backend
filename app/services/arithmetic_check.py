@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 _SUP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
 # A plain integer that is not part of 1,000 / 2.5 (those are left alone).
 _NUM = r"(?<![\d,.])\d{1,6}(?![.,]?\d)"
-_RESULT = r"(\**\s*)(\d{1,3}(?:,\d{2,3})+|\d{1,12})(\s*\**)(?!\d|\s*(?:[\^²³×✕*/·]|\\times|\\cdot|[+\-−]\s*\d))"
+_RESULT = r"(\**\s*)(\d{1,3}(?:,\d{2,3})+|\d{1,12})(\s*\**)(?!\d|[⁰¹⁴⁵⁶⁷⁸⁹⁻]|\s*(?:[\^²³×✕*/·÷:√(]|x\s*\d|\\times|\\cdot|\\div|[+\-−]\s*\d))"
 _EQ = r"\s*(?:=|is|equals|gives(?:\s+you)?|makes)\s*"
 
 _POWER_RE = re.compile(
@@ -43,7 +43,7 @@ def _as_int(text: str) -> int:
 def _inside_longer_expression(m: re.Match[str]) -> bool:
     """True when the match is one piece of a bigger sum ("5^2 + 12^2 = 169": not "12^2 = 169")."""
     before = m.string[: m.start()].rstrip()
-    if re.search(r"(?:(?<!\*)\*|[}×✕/·+\-−(^]|\\times|\\cdot|\\div)$", before):
+    if re.search(r"(?:(?<!\*)\*|[}×✕/·÷:√+\-−(^]|\d\s*x|\\times|\\cdot|\\div)$", before):
         return True
     return False
 
@@ -90,7 +90,7 @@ def _fix_product(m: re.Match[str]) -> str:
 _POW = r"\d{1,6}(?:\s*\^\s*\{?\s*\d\s*\}?|[²³])?"
 _TERM = rf"{_POW}(?:\s*(?:×|✕|\*|\\times|\\cdot|·)\s*{_POW})*"
 _EXPR = rf"{_TERM}(?:\s*[+\-−]\s*{_TERM})*"
-_CHAIN_RE = re.compile(rf"(?<![\w^.,{{}}/])({_EXPR}(?:\s*=\s*{_EXPR})+)(?![\w.,]?\d|\s*[/(^×*])")
+_CHAIN_RE = re.compile(rf"(?<![\w^.,{{}}/])({_EXPR}(?:\s*=\s*{_EXPR})+)(?![\w.,]?\d|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]|\s*[/(^×*÷:√])")
 _SPLIT_TERMS_RE = re.compile(r"\s*([+\-−])\s*")
 
 
@@ -128,10 +128,10 @@ def _fix_chain(m: re.Match[str]) -> str:
     """Make every step of 'a = b = c' agree with the first step, which states the sum."""
     chain = m.group(1)
     before = m.string[: m.start()].rstrip()
-    if re.search(r"(?:(?<!\*)\*|[}×✕/·+\-−(^=]|\\times|\\cdot|\\div)$", before):
+    if re.search(r"(?:(?<!\*)\*|[}×✕/·÷:√+\-−(^=]|\d\s*x|\\times|\\cdot|\\div)$", before):
         return m.group(0)  # the middle of a longer expression: "\frac{1}{2} × 4 × 16 = 32"
     after = m.string[m.end():].lstrip()
-    if re.match(r"(?:\*(?!\*)|[×✕/·+\-−^(]|\\times|\\cdot|\\div)", after):
+    if re.match(r"(?:\*(?!\*)|[×✕/·÷:√+\-−^(]|x\s*\d|\\times|\\cdot|\\div)", after):
         return m.group(0)
     segments = re.split(r"(\s*=\s*)", chain)
     exprs, seps = segments[0::2], segments[1::2]
@@ -175,14 +175,20 @@ def _fix_chain(m: re.Match[str]) -> str:
     return m.group(0).replace(chain, fixed, 1)
 
 
+def hide_list_dashes(text: str) -> str:
+    """A list dash is not a minus sign: "- 7 × 7 = 49" was "corrected" to -49. Same length; undo with replace."""
+    return re.sub(r"(?m)^([ \t]*)- (?=\S)", "\\1\x00 ", text)
+
+
 def fix_arithmetic_claims(text: str) -> str:
     """Return ``text`` with wrong power / product results replaced by the correct value."""
     if not text or not re.search(r"\d", text):
         return text
     try:
-        out = _POWER_RE.sub(_fix_power, text)
+        out = hide_list_dashes(text)
+        out = _POWER_RE.sub(_fix_power, out)
         out = _PRODUCT_RE.sub(_fix_product, out)
-        return _CHAIN_RE.sub(_fix_chain, out)
+        return _CHAIN_RE.sub(_fix_chain, out).replace("\x00", "-")
     except Exception as exc:  # never break an answer over a checker bug
         logger.warning("arithmetic_check failed: %s", exc)
         return text

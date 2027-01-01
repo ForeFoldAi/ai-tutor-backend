@@ -52,7 +52,9 @@ _TOPICS_LIST_RE = re.compile(
     r"^\s*(?:all\s+)?(?:the\s+)?(?:topics?|sub-?topics?)\s*\??\s*$|"
     r"which\s+topics?\s+(?:are\s+)?(?:there|in|covered)\b|"
     r"table\s+of\s+contents|chapter\s+contents?\b|"
-    r"what\s+(?:is|are)\s+(?:the\s+)?(?:main\s+)?topics?\b"
+    r"what\s+(?:is|are)\s+(?:the\s+)?(?:main\s+)?topics?\b(?!\s+of\s+(?:the|this)\s+(?!chapter))|"
+    r"what\s+all\s+(?:the\s+)?topics?\b|what\s+topics?\s+(?:do|does|will|can)\b|"
+    r"(?:say|read)\s+(?:out\s+)?(?:me\s+)?(?:all\s+)?(?:the\s+)?topics?\b|^\s*(?:all\s+)?(?:the\s+)?topics?\s+please\b"
     r")",
     re.I,
 )
@@ -1315,16 +1317,17 @@ def format_chapter_topics_list_answer(
     def _label(t: dict[str, Any]) -> str:
         title = (t.get("title") or "").strip()
         num = (t.get("section_number") or "").strip()
-        return f"{num} {title}".strip() if num else title
+        return f"{num} {title}".strip() if num and not spoken else title  # "Topic 1: one point one" confuses the ear
 
     def _sub_titles(t: dict[str, Any]) -> list[str]:
         return [(s.get("title") or "").strip() for s in (t.get("subtopics") or []) if (s.get("title") or "").strip()]
 
     if spoken:
-        parts = [f"This chapter, {chapter_label}, has {n} main topics."]
+        parts = [f"This chapter has {n} main topic{'s' if n > 1 else ''}."]
         for i, t in enumerate(clean[:25], start=1):
             subs = _sub_titles(t)
-            line = f"Topic {i}: {_label(t)}."
+            line = f"Topic {i}: {_label(t)}"
+            line += "" if line[-1] in ".?!" else "."
             if summaries.get(i - 1):
                 line += f" {summaries[i - 1]}"
             elif subs:

@@ -30,3 +30,11 @@ def test_result_followed_by_more_working_is_left_alone():
     ]:
         assert f(ok) == ok, ok
     assert f("3 × 4 = 11.") == "3 × 4 = 12."
+
+
+def test_a_step_that_goes_on_is_not_a_result():
+    """"2² = 8 ÷ 2 = 4" was turned into "2² = 4 ÷ 2 = 4" in front of a student (2027-01-01)."""
+    from app.services.arithmetic_check import fix_arithmetic_claims
+
+    for right in ("2² = 8 ÷ 2 = 4", "120 ÷ 3 × 2 = 80", "9² = 27 × 3", "2³ = 4 x 2"):
+        assert fix_arithmetic_claims(right) == right

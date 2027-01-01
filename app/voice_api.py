@@ -7,12 +7,12 @@ Fallback interface: POST /voice-stream, /auth/voice-stream  (binary framed strea
 
 from __future__ import annotations
 
-import io
+import asyncio
 import json
 import logging
 import re
 import struct
-from typing import Annotated, AsyncIterator
+from typing import Annotated, Any, AsyncIterator
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -453,22 +453,6 @@ class TtsPcmRequest(BaseModel):
     rate_offset: int = Field(default=0, ge=-50, le=50)
 
 
-def _mp3_to_pcm16(mp3: bytes, rate: int = 16000) -> bytes:
-    """Decode Edge's MP3 to mono signed-16 PCM at `rate`, via PyAV (already a dep)."""
-    import av
-
-    out = bytearray()
-    with av.open(io.BytesIO(mp3), format="mp3") as container:
-        resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
-        stream = container.streams.audio[0]
-        for frame in container.decode(stream):
-            for chunk in resampler.resample(frame):
-                out += bytes(chunk.planes[0])[: chunk.samples * 2]
-        for chunk in resampler.resample(None):  # flush the resampler tail
-            out += bytes(chunk.planes[0])[: chunk.samples * 2]
-    return bytes(out)
-
-
 @router.post("/auth/voice-tts-pcm")
 async def voice_tts_pcm(
     req: TtsPcmRequest,
@@ -495,23 +479,99 @@ async def voice_tts_pcm(
     # Never read markdown aloud ("star star refraction"): the voice answer streams in
     # sentence chunks that can still carry **bold**, list markers or LaTeX.
     spoken = sanitize_for_tts(req.text) or req.text
+    pieces = edge.iter_pcm16(spoken, voice=voice, rate_offset=req.rate_offset)
     try:
-        mp3 = await edge.synthesize_mp3(spoken, voice=voice, rate_offset=req.rate_offset)
+        # The first sound decides the status code; the rest follows while it is already playing.
+        first = await anext(pieces, b"")
     except Exception:
         logger.exception("edge tts synthesis failed")
         raise HTTPException(status_code=502, detail="tts_failed")
-    if not mp3:
+    if not first:
         raise HTTPException(status_code=502, detail="tts_empty")
-    try:
-        pcm = _mp3_to_pcm16(mp3)
-    except Exception:
-        logger.exception("mp3 decode failed")
-        raise HTTPException(status_code=502, detail="tts_decode_failed")
-    return Response(
-        content=pcm,
+
+    async def body():
+        yield first
+        async for piece in pieces:
+            yield piece
+
+    return StreamingResponse(
+        body(),
         media_type="application/octet-stream",
         headers={"X-Sample-Rate": "16000", "X-Voice": voice},
     )
+
+
+class VoiceWarmRequest(BaseModel):
+    board: str = Field(default="", max_length=80)
+    class_level: str = Field(default="", max_length=80)
+    subject: str = Field(default="", max_length=200)
+    chapter_ids: list[str] = Field(default_factory=list, max_length=50)
+
+
+def _warm_chapter(req: VoiceWarmRequest | None) -> None:
+    from app.services.chapter_collection import resolve_chat_collection
+    from app.services.voice_performance import warm_turn_sync
+
+    if req and req.subject and req.chapter_ids:
+        name = resolve_chat_collection(req.board, req.class_level, req.subject, req.chapter_ids)
+        warm_turn_sync(name, req.chapter_ids)
+    else:
+        warm_turn_sync()
+
+
+@router.post("/auth/voice-warm")
+async def voice_warm(
+    _authorized: Annotated[None, Depends(authorize_voice_tts)], req: VoiceWarmRequest | None = None
+) -> dict[str, bool]:
+    """A call is starting: open the connections, and answer once the search models and this chapter
+    are loaded, so the wait is "Connecting", not the student's first question."""
+    from app.services import edge_line, llm_client, voice_cloud_stt
+    from app.services.hybrid_retrieval import warm_reranker
+
+    edge_line.warm()
+    await asyncio.gather(
+        voice_cloud_stt.warm(),
+        llm_client.warm("chat_chapter"),
+        llm_client.warm("voice_front"),
+        asyncio.to_thread(_warm_chapter, req),
+        asyncio.to_thread(warm_reranker),
+        return_exceptions=True,
+    )
+    return {"ok": True}
+
+
+class VoiceFrontRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=20)
+    class_level: str = Field(default="", max_length=80)
+    subject: str = Field(default="", max_length=200)
+    chapter: str = Field(default="", max_length=300)
+
+
+@router.post("/auth/voice-front")
+async def voice_front_turn(
+    req: VoiceFrontRequest, _authorized: Annotated[None, Depends(authorize_voice_tts)]
+) -> dict[str, str]:
+    """What the student's words need: a quick spoken reply, more time, or the textbook."""
+    from app.services import edge_line, voice_front
+
+    edge_line.warm()
+    return await voice_front.decide(**req.model_dump())
+
+
+class CardTutorRequest(VoiceFrontRequest):
+    state: dict[str, Any] | None = None
+
+
+@router.post("/auth/card-tutor")
+async def card_tutor_turn(
+    req: CardTutorRequest, _authorized: Annotated[None, Depends(authorize_voice_tts)]
+) -> dict[str, Any]:
+    """One turn with the lesson cards: words to say, or who should answer instead. See card_tutor."""
+    from app.services import card_tutor, edge_line
+
+    edge_line.warm()
+    return await card_tutor.turn(**req.model_dump())
 
 
 @router.get("/voice/stt-info")
@@ -748,6 +808,9 @@ async def auth_voice_transcribe(
 
     Student JWT or the Nest server's X-Voice-Token — Whisper is CPU-heavy, so it is never open.
     """
+    from app.services import edge_line
+
+    edge_line.warm()  # the spoken answer follows in about a second
     return await _handle_voice_transcribe(
         audio,
         subject_name=subject_name,
