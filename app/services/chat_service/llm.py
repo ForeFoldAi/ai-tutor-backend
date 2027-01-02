@@ -7,7 +7,7 @@ import os
 from collections.abc import AsyncIterator
 from typing import Any
 
-from app.core.student_messages import ANSWER_NOT_IN_CHAPTER
+from app.core.student_messages import CHAT_LLM_BUSY
 from app.services import llm_client
 
 logger = logging.getLogger(__name__)
@@ -34,6 +34,9 @@ def _trim_excerpts(out: list[dict[str, Any]], over: int, floor: int) -> int:
         # system prompt also *mentions* these words in its rules and must never be cut.
         heads = [content.find(mk) for mk in _CONTEXT_MARKERS if content.find(mk) != -1 and content.find(mk) < 200]
         tail_at = content.find("STUDENT'S QUESTION")
+        if tail_at < 0:
+            # Voice puts the question first and its last instructions after the excerpts.
+            tail_at = content.find("Speak your reply now")
         if heads:
             start = min(heads)
         elif tail_at > 0:
@@ -78,6 +81,10 @@ def fit_prompt_budget(messages: list[dict[str, Any]], budget: int | None = None)
             over -= len(str(dropped.get("content") or ""))
     if over > 0:
         over = _trim_excerpts(out, over, 400)
+    kept = len(str(out[-1].get("content") or "")) / max(1, len(str(messages[-1].get("content") or "")))
+    if kept < 0.6:
+        # Rules crowding out the book is how "Person 2 opens even lockers" got said.
+        logger.warning("[PROMPT] only %d%% of the chapter passages fit: the rules are too long", int(kept * 100))
     logger.info("[PROMPT] trimmed %d -> %d chars to fit budget %d", total, sum(len(str(m.get("content") or "")) for m in out), budget)
     return out
 _STREAM_RETRY_DELAY_SEC = float(os.environ.get("LLM_STREAM_RETRY_DELAY_SEC", "0.6"))
@@ -92,14 +99,14 @@ async def _call_mistral_async(
     *,
     max_tokens: int | None = None,
     feature: str = "chat",
-    empty_fallback: str = ANSWER_NOT_IN_CHAPTER,
+    empty_fallback: str = CHAT_LLM_BUSY,
     temperature: float | None = None,
     mode: str | None = None,
 ) -> str:
     """Non-blocking OpenAI-compatible chat completion (legacy name kept).
 
-    An empty completion is retried once before falling back — otherwise a transient
-    provider hiccup reaches the student as "I couldn't find this in your chapter".
+    An empty completion is retried once before falling back — a transient provider
+    hiccup must never reach the student as "I couldn't find this in your chapter".
     """
     attempts = max(1, _STREAM_ATTEMPTS)
     for attempt in range(1, attempts + 1):
@@ -138,6 +145,7 @@ async def _stream_mistral_async(
     feature: str = "chat",
     temperature: float | None = None,
     mode: str | None = None,
+    finish: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Yield tokens from OpenAI-compatible SSE stream (legacy name kept).
 
@@ -156,6 +164,7 @@ async def _stream_mistral_async(
                 max_tokens=max_tokens,
                 temperature=temperature,
                 mode=mode,
+                finish=finish,
             ):
                 if token:
                     produced = True

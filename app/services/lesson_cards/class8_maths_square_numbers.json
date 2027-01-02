@@ -1,0 +1,687 @@
+{
+ "version": 2,
+ "status": "trial",
+ "reviewed_by": "",
+ "class_number": 8,
+ "subject": "mathematics",
+ "chapter": "a square and a cube",
+ "topic": "Square Numbers",
+ "topic_number": 1,
+ "source": "Ganita Prakash Grade 8, chapter 1, pages 1 to 7",
+ "invite": "Shall we start with square numbers?",
+ "finish": "You did it! You know what square numbers are, and how to find them. Now you can ask me anything about them, or say start topic 2.",
+ "cards": [
+  {
+   "id": "equal_rows",
+   "name": "Counting in rows",
+   "needs": [],
+   "say": "Rows help us count fast. 2 rows with 3 tiles in each row is 3 and 3. That makes 6 tiles.",
+   "ask": "How many tiles are in 2 rows of 5?",
+   "ans": [
+    "10"
+   ],
+   "hint": "Count 5 tiles. Then count 5 more.",
+   "why": "5 and 5 make 10 tiles.",
+   "easier": "Put 2 tiles in a line. Put 2 more tiles below them. Count all of them: 1, 2, 3, 4.",
+   "ask2": "How many tiles are in 2 rows of 4?",
+   "ans2": [
+    "8"
+   ],
+   "why2": "4 and 4 make 8 tiles.",
+   "words": {
+    "row": "A row is a straight line of things, side by side."
+   },
+   "also": "",
+   "picture": "rows",
+   "support": true,
+   "more": "3 rows with 2 tiles in each row is 2 and 2 and 2. That makes 6 tiles."
+  },
+  {
+   "id": "square_shape",
+   "name": "What a square is",
+   "needs": [],
+   "say": "Think of a floor tile. It is flat, and all its sides are the same length. That shape is a square.",
+   "ask": "How many sides does it have?",
+   "ans": [
+    "4"
+   ],
+   "hint": "Go around the tile with your finger, and count each side.",
+   "why": "It has 4 sides: top, bottom, left and right.",
+   "easier": "Look at one tile on the floor. Touch each side. Every side is the same length. That is a square.",
+   "ask2": "How many corners does a square have?",
+   "ans2": [
+    "4"
+   ],
+   "why2": "It has 4 corners, one at each end of the sides.",
+   "words": {
+    "side": "A side is one straight edge of a shape.",
+    "corner": "A corner is the point where two sides meet.",
+    "square": "A square is a flat shape with 4 sides of the same length and 4 straight corners, like a floor tile."
+   },
+   "also": "All 4 corners are right angles, like the corner of a book. A shape with 4 equal sides but slanted corners is not a square.",
+   "picture": "square",
+   "support": true,
+   "more": "A carrom board is a square. So is one box on a chessboard. All 4 sides are the same length."
+  },
+  {
+   "id": "square_number",
+   "name": "What a square number is",
+   "needs": [
+    "equal_rows",
+    "square_shape"
+   ],
+   "say": "Put down 3 rows of floor tiles, with 3 tiles in each row. They make a full square of 9 tiles. So 9 is a square number.",
+   "ask": "How many tiles are in 4 rows of 4?",
+   "ans": [
+    "16"
+   ],
+   "hint": "Count 4 tiles for the first row. Add 4 more for each of the other rows.",
+   "why": "4 and 4 and 4 and 4 make 16. So 16 is a square number.",
+   "easier": "Take just 2 rows, with 2 tiles in each row. Count them: 1, 2, 3, 4. They make a small square, so 4 is a square number.",
+   "ask2": "How many tiles are in 3 rows of 3?",
+   "ans2": [
+    "9"
+   ],
+   "why2": "3 and 3 and 3 make 9. So 9 is a square number.",
+   "words": {
+    "square number": "A square number is how many tiles you need to make a full square, like 4 or 9.",
+    "perfect square": "Perfect square is another name for a square number. 4, 9 and 16 are perfect squares.",
+    "row": "A row is a straight line of things, side by side."
+   },
+   "also": "1 is a square number too: 1 tile is a square.",
+   "picture": "grid3",
+   "support": false,
+   "more": "Put down 5 rows with 5 tiles in each row. That makes 25 tiles in a full square, so 25 is a square number."
+  },
+  {
+   "id": "times_itself",
+   "name": "How to get a square number",
+   "needs": [
+    "square_number"
+   ],
+   "say": "Here is a quick way to get a square number. Multiply a number by itself. 5 times 5 is 25, so 25 is a square number.",
+   "ask": "What is 6 times 6?",
+   "ans": [
+    "36"
+   ],
+   "hint": "5 times 6 is 30. Add one more 6.",
+   "why": "6 times 6 is 36. So 36 is a square number.",
+   "easier": "By itself means we use the same number two times. 2 times 2 is 4, so 4 is a square number.",
+   "ask2": "What is 3 times 3?",
+   "ans2": [
+    "9"
+   ],
+   "why2": "3 times 3 is 9. So 9 is a square number.",
+   "words": {
+    "multiply": "Multiply means adding the same number again and again. 3 times 2 is 2 and 2 and 2.",
+    "squared": "5 squared means 5 times 5."
+   },
+   "also": "5 squared means 5 times 5. We write it as a 5 with a small 2 at the top.",
+   "picture": "grid5",
+   "support": false,
+   "more": "10 times 10 is 100. So 100 is a square number."
+  },
+  {
+   "id": "square_or_not",
+   "name": "Which numbers are square numbers",
+   "needs": [
+    "times_itself"
+   ],
+   "say": "Not every number is a square number. 3 times 3 is 9, and 4 times 4 is 16. So 10, 11 and 12 are not square numbers.",
+   "ask": "Which is a square number, 20 or 25?",
+   "ans": [
+    "25"
+   ],
+   "hint": "Try 4 times 4. Then try 5 times 5.",
+   "why": "5 times 5 is 25, so 25 is a square number. 20 is not.",
+   "easier": "The first square numbers are 1, 4, 9, 16 and 25. A number between them, like 7, is not a square number.",
+   "ask2": "Which is a square number, 9 or 10?",
+   "ans2": [
+    "9"
+   ],
+   "why2": "3 times 3 is 9, so 9 is a square number.",
+   "words": {},
+   "also": "From 1 to 100 there are 10 square numbers: 1, 4, 9, 16, 25, 36, 49, 64, 81, 100.",
+   "picture": "",
+   "support": false,
+   "more": "7 times 7 is 49, so 49 is a square number. 50 is not, because no number times itself makes 50."
+  },
+  {
+   "id": "last_digit",
+   "name": "The last digit of a square number",
+   "needs": [
+    "square_or_not"
+   ],
+   "say": "Look at how square numbers end. They end in 0, 1, 4, 5, 6 or 9. They never end in 2, 3, 7 or 8.",
+   "ask": "Which can't be a square number, 36 or 37?",
+   "ans": [
+    "37"
+   ],
+   "hint": "Look only at the last digit of each number.",
+   "why": "37 ends in 7. No square number ends in 7.",
+   "easier": "Look at 16, 25 and 49. They end in 6, 5 and 9. No square number ends in 2, 3, 7 or 8.",
+   "ask2": "Which can't be a square number, 48 or 49?",
+   "ans2": [
+    "48"
+   ],
+   "why2": "48 ends in 8. No square number ends in 8.",
+   "words": {
+    "digit": "A digit is one of the signs 0 to 9. The last digit of 36 is 6."
+   },
+   "also": "A good ending does not prove it: 26 ends in 6 but is not a square number.",
+   "picture": "",
+   "support": false,
+   "more": "81 ends in 1, and it is 9 times 9. But 83 ends in 3, so it can't be a square number."
+  },
+  {
+   "id": "zeros",
+   "name": "Zeros in square numbers",
+   "needs": [
+    "times_itself"
+   ],
+   "say": "10 times 10 is 100. 10 has 1 zero, and 100 has 2. Multiply a number by itself, and the zeros at the end double.",
+   "ask": "How many zeros are at the end of 100 times 100?",
+   "ans": [
+    "4",
+    "10000"
+   ],
+   "hint": "100 has 2 zeros at the end. Double that.",
+   "why": "100 has 2 zeros. Double 2 is 4, so there are 4 zeros.",
+   "easier": "20 times 20 is 400. 20 has 1 zero, and 400 has 2 zeros. So 1 zero became 2 zeros.",
+   "ask2": "How many zeros are at the end of 30 times 30?",
+   "ans2": [
+    "2",
+    "900"
+   ],
+   "why2": "30 times 30 is 900. It has 2 zeros.",
+   "words": {
+    "double": "Double means two times as many. Double 2 is 4."
+   },
+   "also": "So a square number always has an even number of zeros at the end.",
+   "picture": "",
+   "support": false,
+   "more": "40 times 40 is 1600. 40 has 1 zero, and 1600 has 2 zeros."
+  },
+  {
+   "id": "odd_sum",
+   "name": "Square numbers from odd numbers",
+   "needs": [
+    "square_number"
+   ],
+   "say": "Here is a nice pattern with odd numbers. 1 plus 3 is 4. 1 plus 3 plus 5 is 9. We get square numbers!",
+   "ask": "What is 1 plus 3 plus 5 plus 7?",
+   "ans": [
+    "16"
+   ],
+   "hint": "1 plus 3 plus 5 is 9. Now add 7.",
+   "why": "9 plus 7 is 16. And 16 is a square number.",
+   "easier": "Start with 1 tile. Put 3 tiles around it. Now you have a square of 4 tiles.",
+   "ask2": "What is 1 plus 3 plus 5?",
+   "ans2": [
+    "9"
+   ],
+   "why2": "4 plus 5 is 9. And 9 is a square number.",
+   "words": {
+    "odd number": "Odd numbers are 1, 3, 5, 7 and so on. You can't put them in pairs without one left over.",
+    "odd": "Odd numbers are 1, 3, 5, 7 and so on. You can't put them in pairs without one left over.",
+    "pattern": "A pattern is something that repeats in the same way."
+   },
+   "also": "",
+   "picture": "",
+   "support": false,
+   "more": "Start with 1 tile and add 3 tiles. You have 4 tiles, and they make a square."
+  },
+  {
+   "id": "next_square",
+   "name": "Jumping to the next square number",
+   "needs": [
+    "odd_sum"
+   ],
+   "say": "We can jump to the next square number. From 9, add 7 to get 16. From 16, add 9 to get 25.",
+   "ask": "From 25, what do we add to get 36?",
+   "ans": [
+    "11"
+   ],
+   "hint": "We added 7, then 9. Think of the next odd number.",
+   "why": "25 plus 11 is 36. And 36 is 6 times 6.",
+   "easier": "Look at the jumps. 4 plus 5 is 9. 9 plus 7 is 16. Each jump is 2 more than the last one.",
+   "ask2": "From 16, what do we add to get 25?",
+   "ans2": [
+    "9"
+   ],
+   "why2": "16 plus 9 is 25.",
+   "words": {
+    "odd number": "Odd numbers are 1, 3, 5, 7 and so on. You can't put them in pairs without one left over."
+   },
+   "also": "",
+   "picture": "",
+   "support": false,
+   "more": "From 4, add 5 to get 9. And 9 is 3 times 3."
+  },
+  {
+   "id": "factors",
+   "name": "What a factor is",
+   "needs": [
+    "times_itself"
+   ],
+   "say": "2 times 3 is 6, so 2 and 3 are factors of 6. 1 and 6 are factors too. They divide 6 with nothing left over.",
+   "ask": "How many factors does 4 have?",
+   "ans": [
+    "3"
+   ],
+   "hint": "Try 1, 2, 3 and 4. See which ones divide 4 with nothing left over.",
+   "why": "1, 2 and 4 divide 4. That is 3 factors.",
+   "easier": "Share 6 sweets between 2 friends. Nothing is left over, so 2 is a factor of 6.",
+   "ask2": "How many factors does 9 have?",
+   "ans2": [
+    "3"
+   ],
+   "why2": "1, 3 and 9 divide 9. That is 3 factors.",
+   "words": {
+    "factor": "A factor divides a number with nothing left over. 2 is a factor of 6.",
+    "divide": "Divide means to share equally."
+   },
+   "also": "",
+   "picture": "",
+   "support": false,
+   "more": "3 is a factor of 6, because 6 sweets can be shared by 3 friends with nothing left over."
+  },
+  {
+   "id": "locker_puzzle",
+   "name": "The locker puzzle",
+   "needs": [
+    "factors"
+   ],
+   "say": "Now a puzzle. 100 small cupboards, called lockers, are shut. Person 1 opens every door. Person 2 changes doors 2, 4, 6. Person 3 changes doors 3, 6, 9.",
+   "ask": "How many people touch door 4?",
+   "ans": [
+    "3"
+   ],
+   "hint": "Person 1 touches it. Now check Person 2, Person 3 and Person 4.",
+   "why": "Persons 1, 2 and 4 touch it. That is 3 people.",
+   "easier": "Think of only one door, door 2. Person 1 opens it. Person 2 shuts it. Nobody else touches it.",
+   "ask2": "How many people touch door 3?",
+   "ans2": [
+    "2"
+   ],
+   "why2": "Only Person 1 and Person 3 touch it. That is 2 people.",
+   "words": {
+    "locker": "A locker is a small cupboard with a door, like the ones in a school or a gym.",
+    "change": "Change means: if the door is open, shut it. If it is shut, open it.",
+    "toggle": "Toggle means change. If a door is open, shut it. If it is shut, open it."
+   },
+   "also": "100 people take turns, one for each number. A door is touched once for each factor of its number.",
+   "picture": "",
+   "support": false,
+   "more": "Look at door 5. Person 1 opens it. Person 5 shuts it. Nobody else touches it."
+  },
+  {
+   "id": "locker_answer",
+   "name": "Which lockers stay open",
+   "needs": [
+    "locker_puzzle"
+   ],
+   "say": "A door touched an odd number of times stays open. Only square numbers have an odd number of factors. So only those doors stay open.",
+   "ask": "Which door stays open, 9 or 10?",
+   "ans": [
+    "9"
+   ],
+   "hint": "Look for the square number.",
+   "why": "Persons 1, 3 and 9 touch door 9. Open, shut, open. It stays open.",
+   "easier": "Think of door 4. Person 1 opens it. Person 2 shuts it. Person 4 opens it. It stays open, and 4 is a square number.",
+   "ask2": "Which door stays open, 15 or 16?",
+   "ans2": [
+    "16"
+   ],
+   "why2": "16 is 4 times 4. It is a square number, so door 16 stays open.",
+   "words": {
+    "odd number": "Odd numbers are 1, 3, 5, 7 and so on. You can't put them in pairs without one left over.",
+    "locker": "A locker is a small cupboard with a door, like the ones in a school or a gym."
+   },
+   "also": "The open doors are 1, 4, 9, 16, 25, 36, 49, 64, 81 and 100.",
+   "picture": "",
+   "support": false,
+   "more": "Persons 1 and 2 touch door 2. Open, shut. So door 2 stays shut."
+  }
+ ],
+ "pictures": {
+  "square": {
+   "conceptName": "Square",
+   "classLevel": "Class 8",
+   "learningObjective": "A square has 4 equal sides and 4 right angles.",
+   "conceptExplanation": "Resize the side — it stays a square. 3D analogue: cube.",
+   "visualization": {
+    "visualizationType": "shape-lab",
+    "title": "Square Lab — 2D face & 3D cube",
+    "description": "Only a square. Resize the side, then switch to 3D to see the cube made of 6 squares.",
+    "renderMode": "2d",
+    "paletteId": "technical-9to10",
+    "sliders": [
+     {
+      "id": "s",
+      "label": "Side length",
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "default": 4
+     },
+     {
+      "id": "height",
+      "label": "Height (3D)",
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "default": 4
+     }
+    ],
+    "buttons": [
+     {
+      "id": "animate",
+      "label": "▶ Draw square",
+      "action": "animate"
+     },
+     {
+      "id": "reset",
+      "label": "Reset",
+      "action": "reset"
+     }
+    ],
+    "liveCalculations": [
+     {
+      "id": "perim",
+      "label": "Perimeter",
+      "formula": "4 * s",
+      "unit": ""
+     },
+     {
+      "id": "area",
+      "label": "Area",
+      "formula": "s * s",
+      "unit": ""
+     },
+     {
+      "id": "sa",
+      "label": "Cube surface area",
+      "formula": "6 * s * s",
+      "unit": ""
+     },
+     {
+      "id": "vol",
+      "label": "Cube volume",
+      "formula": "s * s * s",
+      "unit": ""
+     }
+    ],
+    "draggableObjects": [],
+    "interactiveObjects": [
+     {
+      "id": "shape",
+      "label": "Square",
+      "type": "square",
+      "properties": {
+       "lock": true,
+       "defaultView": "2d"
+      }
+     }
+    ],
+    "studentInteractions": [
+     {
+      "id": "i1",
+      "type": "slide",
+      "description": "Use the sliders to resize. The shape name never changes.",
+      "expectedObservation": "Only this shape is on screen."
+     },
+     {
+      "id": "i2",
+      "type": "toggle",
+      "description": "Switch 2D (face) and 3D (solid).",
+      "expectedObservation": "The 3D solid is built from this 2D face."
+     }
+    ],
+    "animations": [
+     {
+      "id": "draw",
+      "trigger": "button",
+      "description": "Draw sides one by one",
+      "duration": 2.4
+     }
+    ],
+    "colors": {
+     "primary": "#2d70b3",
+     "secondary": "#6042a6",
+     "accent": "#e08a2b",
+     "background": "#fafafa",
+     "text": "#1a1a1f"
+    }
+   },
+   "guidedExploration": [
+    "Resize the side. Every side stays equal — it never becomes a rectangle or pentagon.",
+    "Watch perimeter (4 × side) and area (side × side) update together.",
+    "Switch to 3D: a cube is six of these squares as faces."
+   ],
+   "practiceMode": {
+    "easy": "",
+    "medium": "",
+    "hard": "",
+    "challenge": ""
+   },
+   "commonMistakes": [],
+   "aiHints": [],
+   "assessment": []
+  },
+  "rows": {
+   "conceptName": "Tiles in rows",
+   "classLevel": "Class 8",
+   "learningObjective": "Change the rows, and count the tiles.",
+   "conceptExplanation": "Change the rows, and count the tiles.",
+   "visualization": {
+    "visualizationType": "multiplication-grid",
+    "title": "Tiles in rows",
+    "description": "Change the rows, and count the tiles.",
+    "renderMode": "2d",
+    "paletteId": "technical-9to10",
+    "sliders": [
+     {
+      "id": "rows",
+      "label": "Rows",
+      "min": 1,
+      "max": 12,
+      "step": 1,
+      "default": 2
+     },
+     {
+      "id": "cols",
+      "label": "Tiles in each row",
+      "min": 1,
+      "max": 12,
+      "step": 1,
+      "default": 3
+     }
+    ],
+    "buttons": [
+     {
+      "id": "animate",
+      "label": "▶ Fill array",
+      "action": "animate"
+     }
+    ],
+    "liveCalculations": [
+     {
+      "id": "product",
+      "label": "Tiles",
+      "formula": "rows * cols",
+      "unit": ""
+     }
+    ],
+    "draggableObjects": [],
+    "interactiveObjects": [],
+    "studentInteractions": [],
+    "animations": [],
+    "colors": {
+     "primary": "#2d70b3",
+     "secondary": "#6042a6",
+     "accent": "#e08a2b",
+     "background": "#fafafa",
+     "text": "#1a1a1f"
+    }
+   },
+   "guidedExploration": [],
+   "practiceMode": {
+    "easy": "",
+    "medium": "",
+    "hard": "",
+    "challenge": ""
+   },
+   "commonMistakes": [],
+   "aiHints": [],
+   "assessment": []
+  },
+  "grid3": {
+   "conceptName": "Make a square with tiles",
+   "classLevel": "Class 8",
+   "learningObjective": "Keep both numbers the same, and the tiles make a square.",
+   "conceptExplanation": "Keep both numbers the same, and the tiles make a square.",
+   "visualization": {
+    "visualizationType": "multiplication-grid",
+    "title": "Make a square with tiles",
+    "description": "Keep both numbers the same, and the tiles make a square.",
+    "renderMode": "2d",
+    "paletteId": "technical-9to10",
+    "sliders": [
+     {
+      "id": "rows",
+      "label": "Rows",
+      "min": 1,
+      "max": 12,
+      "step": 1,
+      "default": 3
+     },
+     {
+      "id": "cols",
+      "label": "Tiles in each row",
+      "min": 1,
+      "max": 12,
+      "step": 1,
+      "default": 3
+     }
+    ],
+    "buttons": [
+     {
+      "id": "animate",
+      "label": "▶ Fill array",
+      "action": "animate"
+     }
+    ],
+    "liveCalculations": [
+     {
+      "id": "product",
+      "label": "Tiles",
+      "formula": "rows * cols",
+      "unit": ""
+     }
+    ],
+    "draggableObjects": [],
+    "interactiveObjects": [],
+    "studentInteractions": [],
+    "animations": [],
+    "colors": {
+     "primary": "#2d70b3",
+     "secondary": "#6042a6",
+     "accent": "#e08a2b",
+     "background": "#fafafa",
+     "text": "#1a1a1f"
+    }
+   },
+   "guidedExploration": [],
+   "practiceMode": {
+    "easy": "",
+    "medium": "",
+    "hard": "",
+    "challenge": ""
+   },
+   "commonMistakes": [],
+   "aiHints": [],
+   "assessment": []
+  },
+  "grid5": {
+   "conceptName": "A number times itself",
+   "classLevel": "Class 8",
+   "learningObjective": "5 rows of 5 tiles make 25. Try other numbers.",
+   "conceptExplanation": "5 rows of 5 tiles make 25. Try other numbers.",
+   "visualization": {
+    "visualizationType": "multiplication-grid",
+    "title": "A number times itself",
+    "description": "5 rows of 5 tiles make 25. Try other numbers.",
+    "renderMode": "2d",
+    "paletteId": "technical-9to10",
+    "sliders": [
+     {
+      "id": "rows",
+      "label": "Rows",
+      "min": 1,
+      "max": 12,
+      "step": 1,
+      "default": 5
+     },
+     {
+      "id": "cols",
+      "label": "Tiles in each row",
+      "min": 1,
+      "max": 12,
+      "step": 1,
+      "default": 5
+     }
+    ],
+    "buttons": [
+     {
+      "id": "animate",
+      "label": "▶ Fill array",
+      "action": "animate"
+     }
+    ],
+    "liveCalculations": [
+     {
+      "id": "product",
+      "label": "Tiles",
+      "formula": "rows * cols",
+      "unit": ""
+     }
+    ],
+    "draggableObjects": [],
+    "interactiveObjects": [],
+    "studentInteractions": [],
+    "animations": [],
+    "colors": {
+     "primary": "#2d70b3",
+     "secondary": "#6042a6",
+     "accent": "#e08a2b",
+     "background": "#fafafa",
+     "text": "#1a1a1f"
+    }
+   },
+   "guidedExploration": [],
+   "practiceMode": {
+    "easy": "",
+    "medium": "",
+    "hard": "",
+    "challenge": ""
+   },
+   "commonMistakes": [],
+   "aiHints": [],
+   "assessment": []
+  }
+ },
+ "about": [
+  "Class 8 Mathematics. Chapter 1. Chapter name: A Square and a Cube.",
+  "Topics in this chapter: 1. Square Numbers, 2. Cubic Numbers, 3. A Pinch of History. After Square Numbers, the next topic is Cubic Numbers.",
+  "Topic now: Square Numbers. We learn what square numbers are, quick ways to find them, and then a puzzle about 100 lockers.",
+  "Why the name: that many tiles can make a full square. 9 tiles make a square, so 9 is called a square number.",
+  "Use: floors, chessboards and fields are measured in squares, so square numbers help us find how many tiles we need."
+ ],
+ "about_short": "This is chapter 1, A Square and a Cube. We are on the first topic, square numbers.",
+ "beyond": [
+  "cube",
+  "root",
+  "triangular"
+ ]
+}

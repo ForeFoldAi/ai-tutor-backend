@@ -103,15 +103,16 @@ def provider_keys(name: str) -> list[str]:
     """Every API key configured for a provider, in priority order, de-duplicated.
 
     Sources: ``<KEY_ENV>`` (e.g. GROQ_API_KEY), ``<KEY_ENV>S`` (comma/space/newline
-    separated list, e.g. GROQ_API_KEYS=k1,k2,k3) and ``<KEY_ENV>_2`` … ``_20``.
+    separated list, e.g. GROQ_API_KEYS=k1,k2,k3) and ``<KEY_ENV>_1`` … ``_20``.
     """
     p = _PROVIDERS.get(name)
     if not p:
         return []
-    base = p["key_env"]
-    raw = [os.environ.get(base, "")]
-    raw += os.environ.get(f"{base}S", "").replace("\n", ",").replace(" ", ",").split(",")
-    raw += [os.environ.get(f"{base}_{i}", "") for i in range(2, 21)]
+    raw: list[str] = []
+    for base in (p["key_env"], *(["NVIDIA_NEMOTRON_API_KEY"] if name == "nvidia" else [])):  # second: the name in our .env
+        raw.append(os.environ.get(base, ""))
+        raw += os.environ.get(f"{base}S", "").replace("\n", ",").replace(" ", ",").split(",")
+        raw += [os.environ.get(f"{base}_{i}", "") for i in range(1, 21)]
     out: list[str] = []
     for k in raw:
         k = k.strip().strip('"').strip("'")
@@ -219,6 +220,10 @@ def _feature_provider(feature: str) -> str | None:
     Returns None to use the global primary provider.
     """
     raw = os.environ.get(f"LLM_{feature.upper()}_PROVIDER", "").strip().lower()
+    if feature == "chat_indic":  # see chat_brain.INDIC
+        return "nvidia"
+    if not raw and feature == "chat_chapter":
+        raw = "nvidia"  # sends a whole chapter: Groq's free limit refuses a request that size
     if not raw:
         raw = "secondary" if feature == "lesson" else ""
     if raw == "secondary":
@@ -236,7 +241,15 @@ def _provider_for(feature: str) -> str:
 
 def llm_fallback_for(feature: str = "chat") -> dict[str, str] | None:
     """The *other* provider for a feature, used when its own provider 429s or stalls."""
-    if feature == "vision":
+    if feature == "vision":  # when Groq's 100 photos a day for each key are used up
+        keys = provider_keys("nvidia") if _feature_provider("vision") == "groq" else []
+        model = os.environ.get("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+        return {"name": "nvidia", "base_url": _PROVIDERS["nvidia"]["base_url"], "key": keys[0], "keys": keys, "model": model} if keys else None
+    if feature == "chat_chapter":  # the same model, free, on OpenRouter; Groq is too small for a whole chapter
+        p, keys = _PROVIDERS["openrouter"], provider_keys("openrouter")
+        free = p["model"].removesuffix(":free") + ":free"
+        return {"name": "openrouter", "base_url": p["base_url"], "key": keys[0], "keys": keys, "model": free} if keys else None
+    if feature.startswith("chat_indic"):  # chat_brain has its own next supply; the usual one writes poor Telugu
         return None
     used = _provider_for(feature)
     other = LLM_FALLBACK_PROVIDER if used == LLM_PROVIDER else LLM_PROVIDER
@@ -252,12 +265,22 @@ def llm_fallback_for(feature: str = "chat") -> dict[str, str] | None:
     }
 
 
+def llm_spare_model_for(feature: str = "chat") -> str:
+    """A second free model on the same Groq keys, for when the main one is out of requests for the
+    day. "" = none. LLM_SPARE_MODEL= (empty) switches it off."""
+    if feature == "vision":  # the spare model cannot see pictures
+        return ""
+    if _provider_for(feature) != "groq" or llm_model_for(feature) != _PROVIDERS["groq"]["model"]:
+        return ""
+    return os.environ.get("LLM_SPARE_MODEL", "openai/gpt-oss-120b").strip()
+
+
 def llm_key_pool_for(feature: str = "chat") -> list[str]:
     """All keys usable for a feature's own provider (primary key first)."""
     first = llm_api_key_for(feature)
     if not first:
         return []
-    if _LLM_FEATURE_KEYS.get(feature) or feature == "vision":
+    if _LLM_FEATURE_KEYS.get(feature) or (feature == "vision" and not _feature_provider("vision")):
         return [first]  # explicit per-feature key / vision stays single
     prov = _provider_for(feature)
     return [first] + [k for k in provider_keys(prov) if k != first]
@@ -265,12 +288,27 @@ def llm_key_pool_for(feature: str = "chat") -> list[str]:
 
 def llm_model_for(feature: str = "chat") -> str:
     """Resolve model for a feature (explicit LLM_<F>_MODEL > provider preset)."""
+    if feature == "vision" and _feature_provider("vision") == "groq":
+        # LLM_VISION_PROVIDER=groq: its fast model reads photos. Mistral began asking for payment (402) on 2027-01-01.
+        return _PROVIDERS["groq"]["fast_model"]
     override = _LLM_FEATURE_MODELS.get(feature) or ""
     if override:
         return override
     if feature == "vision":
         return LLM_VISION_MODEL or "pixtral-12b-2409"
+    if feature == "chat_indic":
+        return os.environ.get("NVIDIA_INDIC_MODEL", "qwen/qwen4-35b-a3b")
+    if feature == "chat_indic_small" and _provider_for(feature) == "groq":
+        return "openai/gpt-oss-120b"  # its daily limit is separate from the one chat_small uses
     prov = _provider_for(feature)
+    if feature == "lesson_clarity" and prov == "groq":
+        # Writes and proof-reads saved lesson wording. It found 4 of 4 planted errors where the chat
+        # model found 1-2 (2026-12-29), and its quota is separate from the one students' chats use.
+        return os.environ.get("LLM_LESSON_CLARITY_MODEL", "openai/gpt-oss-120b")
+    if feature == "voice_front" and prov == "groq":
+        # One extra request per spoken turn. Groq's free limit (100 a day per account, counted for
+        # each model) must go to the answers, so this uses another model. Its smaller sibling (20b) got 13 of 101 lines wrong.
+        return os.environ.get("LLM_VOICE_FRONT_MODEL", "openai/gpt-oss-120b")
     if feature in _SIDE_CARS:
         return _PROVIDERS[prov]["fast_model"]
     if prov != LLM_PROVIDER:
@@ -283,7 +321,7 @@ def llm_api_key_for(feature: str = "chat") -> str | None:
     if _LLM_FEATURE_KEYS.get(feature):
         return _LLM_FEATURE_KEYS[feature]
     if feature == "vision":
-        return _provider_key("mistral") or LLM_API_KEY
+        return _provider_key(_feature_provider("vision") or "mistral") or LLM_API_KEY
     prov = _provider_for(feature)
     return (_provider_key(prov) if prov != LLM_PROVIDER else None) or LLM_API_KEY
 
@@ -294,7 +332,7 @@ def llm_base_url_for(feature: str = "chat") -> str:
     if override:
         return override
     if feature == "vision":
-        return _PROVIDERS["mistral"]["base_url"]  # Pixtral lives on Mistral
+        return _PROVIDERS[_feature_provider("vision") or "mistral"]["base_url"]  # Pixtral lives on Mistral
     prov = _provider_for(feature)
     return _PROVIDERS[prov]["base_url"] if prov != LLM_PROVIDER else LLM_BASE_URL
 
@@ -446,7 +484,8 @@ VOICE_HTTP_TTS_PREFETCH = os.environ.get("VOICE_HTTP_TTS_PREFETCH", "true").lowe
 
 # Voice conversational affect engine (hybrid regex → BGE → LLM)
 VOICE_AFFECT_ENGINE = _env_bool("VOICE_AFFECT_ENGINE", "true")
-VOICE_AFFECT_LLM_FALLBACK = _env_bool("VOICE_AFFECT_LLM_FALLBACK", "true")
+# Off: the student waited in silence for this extra AI call; the word rules already read the mood.
+VOICE_AFFECT_LLM_FALLBACK = _env_bool("VOICE_AFFECT_LLM_FALLBACK", "false")
 VOICE_NATURAL_CHECKINS = _env_bool("VOICE_NATURAL_CHECKINS", "false")
 VOICE_LLM_TEMPERATURE_DIALOGUE = float(
     os.environ.get("VOICE_LLM_TEMPERATURE_DIALOGUE", "0.45")

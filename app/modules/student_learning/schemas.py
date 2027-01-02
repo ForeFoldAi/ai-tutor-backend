@@ -136,6 +136,8 @@ class ChapterSubtopicOut(BaseModel):
     key: str
     title: str
     done: bool = False
+    # Its lesson questions were missed: done, but worth going over again.
+    needs_practice: bool = False
     current: bool = False
 
 

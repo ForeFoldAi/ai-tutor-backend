@@ -388,6 +388,7 @@ _GRADE_LABELS: dict[str, str] = {
 }
 
 
+# Older classes change what is taught, not how hard the English is (answer_clarity.CHILD_SIMPLE).
 _GRADE_COMPLEXITY: dict[str, str] = {
     "CLASS_1": (
         "Speak like a kind, patient teacher talking to a 6-year-old. "
@@ -420,34 +421,34 @@ _GRADE_COMPLEXITY: dict[str, str] = {
         "Keep sentences short and easy to read."
     ),
     "CLASS_7": (
-        "Use clear, confident language for a 12-year-old. "
-        "Use correct subject terms with a short explanation. "
-        "Answers can be slightly more detailed but still easy to follow."
+        "Use simple, friendly English for a 12-year-old. "
+        "Use the correct subject terms and say what each one means. "
+        "A little more detail is fine if it stays easy to follow."
     ),
     "CLASS_8": (
-        "Use standard, friendly academic language for a 13-year-old. "
-        "Well-structured answers. Use correct terminology. "
-        "Keep the tone warm and encouraging, not textbook-robotic."
+        "Use simple, friendly English for a 13-year-old. "
+        "Use the correct subject terms and say what each one means. "
+        "Keep the tone warm and encouraging, not like a textbook."
     ),
     "CLASS_9": (
-        "Use standard academic language for a 14-15-year-old. "
-        "Use proper terminology. Answers can be detailed and well-organised. "
-        "Maintain a helpful, clear, exam-ready tone."
+        "Use simple, clear English for a 14-15-year-old. "
+        "Use the proper terms the exam expects and say what each one means. "
+        "Cover the full idea in small steps."
     ),
     "CLASS_10": (
-        "Use precise academic language for a 15-16-year-old board exam student. "
-        "Use correct technical terms. Give thorough, well-structured answers. "
-        "Tone should be clear, confident, and exam-ready."
+        "Use simple, clear English for a 15-16-year-old board exam student. "
+        "Use the exact terms the exam expects and say what each one means. "
+        "Cover every point the exam wants in small, easy steps."
     ),
     "CLASS_11": (
-        "Provide deeper conceptual understanding for a 16-17-year-old. "
-        "Use advanced terminology where appropriate. Explain reasoning and links between ideas. "
-        "Prepare for competitive exams and higher studies."
+        "Use simple, clear English for a 16-17-year-old. "
+        "Teach the full depth of the idea and how it links to others, one small step at a time. "
+        "Use the exact terms exams expect and say what each one means."
     ),
     "CLASS_12": (
-        "Provide deeper conceptual understanding for a 17-18-year-old. "
-        "Use advanced terminology where appropriate. Explain reasoning and relationships between concepts. "
-        "Prepare for board exams, competitive exams, and higher studies."
+        "Use simple, clear English for a 17-18-year-old. "
+        "Teach the full depth of the idea and how it links to others, one small step at a time. "
+        "Use the exact terms exams expect and say what each one means."
     ),
 }
 
@@ -458,16 +459,16 @@ _CLASS_BAND_RULES: dict[str, str] = {
         "Keep explanations short and fun. Avoid technical terminology."
     ),
     "6-8": (
-        "Classes 6-8: Use moderate detail. Introduce basic scientific and academic terms. "
+        "Classes 6-8: Moderate detail in simple English. Introduce basic subject terms with their meaning. "
         "Include relatable examples."
     ),
     "9-10": (
-        "Classes 9-10: Provide detailed explanations and underlying concepts. "
-        "Include exam-oriented points and real-world applications."
+        "Classes 9-10: Cover the underlying ideas and the points exams ask for, in simple English. "
+        "Include real-world uses."
     ),
     "11-12": (
-        "Classes 11-12: Provide deeper conceptual understanding. "
-        "Use advanced terminology where appropriate. Explain reasoning and concept relationships."
+        "Classes 11-12: Go deeper into the ideas and how they connect, still in simple English. "
+        "Use the exact subject terms and say what each one means."
     ),
 }
 
@@ -640,9 +641,9 @@ Use these **bold** side headings in order. Each heading on its own line. NO # sy
 _EXPLANATION_STRUCTURE_DIRECT = """\
 ANSWER STYLE (required):
 - Use plain paragraphs only. Do NOT use emoji section headers or template labels.
-- One opening paragraph in complete sentences, then up to 2 bullet points.
+- Short paragraphs: the answer, the reason, the example. Bullets only when the student asked for a list.
 - Never put **Topic** on its own line — start with the definition in prose (e.g. "Weather is…").
-- When the chapter mentions it, include one phrase like "The chapter explains that…" inside the paragraph.
+- Explain the idea itself; do not report that "the chapter explains" it.
 - Be clear and complete, but do not pad with extra sections the student did not ask for."""
 
 
@@ -1047,14 +1048,14 @@ RESPONSE LENGTH — CRITICAL (read carefully):
 _LENGTH_POLICY_DIRECT = """\
 RESPONSE LENGTH — CRITICAL (direct answer):
 - As short as the question allows: a fact in 40–70 words; a why/how question may use up to {max_words} words so every step of the reasoning is there (hard max {max_words} words).
-- One opening paragraph (3–4 sentences), then exactly 2 bullet points when they add value.
+- Short paragraphs: the answer, then why, then the example. Bullets only for a real list.
 - Answer the question in the first sentence. Do not list every related subtopic.
 - Never break a sentence across lines. Do NOT use **Topic**, **Key Points**, or other section headers."""
 
 
 _INTERACTION_DIRECT = """\
 FOLLOW-UP (direct answer):
-- End with ONE short question offering: more detail, a real-life example, or a quick quiz.
+- End with ONE short question the student can answer from what you just explained, about a new case. Not an offer ("Would you like…").
 - Never write figure captions, 'Fig. 2.x' lines, or 'Page N' lines — figures are shown separately."""
 
 
@@ -1234,7 +1235,11 @@ def active_topic_lesson_block(lesson_context: str | None) -> str:
         "ACTIVE TOPIC LESSON (answer the side question using chapter context; "
         "do not invent that the topic has no steps — the lesson plan below is the teaching structure):\n"
         + text[:4000]
-        + "\nHOW TO END: the app asks the lesson question right after your reply. End on a statement. Do NOT end "
+        + "\nReply ONLY to the student's last words, in 1 to 3 short sentences. Do not retell or sum up the step unless they ask for that. "
+        "If they are bored, tired or back from a break: one warm sentence, then at most one fun fact or small puzzle-like fact about this step; "
+        "never ask them how to make it better. If they say it is hard: one small, easier piece of this step. "
+        "Never give away the answer to the lesson question still open, and never start another step: the app does that."
+        "\nHOW TO END: the app asks the lesson question right after your reply. End on a statement. Do NOT end "
         "with any question, check-in, guess prompt or offer (no \"Ready to try one?\", no \"Can you guess...?\"). "
         "This overrides every other instruction about ending with a question."
     )
@@ -1453,7 +1458,8 @@ def _build_chat_messages(
         explanation_structure = _EXPLANATION_STRUCTURE_DIRECT
         user_closing = (
             f"Write your direct answer now ({answer_type}, MAX {direct_cap} words, "
-            "plain prose only — no section headers):"
+            "plain prose only — no section headers). Sentences of 8 to 16 words, joined by because and so: "
+            "the answer, why it is so step by step, one example finished:"
         )
         if not _is_mathematics_subject(subject_name):
             complexity = (
@@ -1461,8 +1467,8 @@ def _build_chat_messages(
                 "not choppy fragments."
             )
             class_band = (
-                "Direct definition mode: one paragraph plus 2 bullets, then a follow-up question. "
-                "Mention the chapter naturally when the material supports it."
+                "Explain like a good school teacher at the board: the answer, why it is so, one example, "
+                "then one short question."
             )
 
     if isinstance(heading_scope, HeadingScope) and heading_scope.is_main_section:
@@ -1774,6 +1780,13 @@ def _build_chat_messages(
         system = system + "\n\n" + grounding
     if lean:
         system = re.sub(r"\n{3,}", "\n\n", system).strip()
+    if answer_type not in skip_layout_types:
+        from app.services.answer_clarity import clear_rules
+
+        # Last of the style rules: a small model follows what it read most recently.
+        clear = clear_rules(class_level)
+        if clear:
+            system = system + "\n\n" + clear
     lesson_block = active_topic_lesson_block(lesson_context)
     if lesson_block:
         system = system + "\n\n" + lesson_block

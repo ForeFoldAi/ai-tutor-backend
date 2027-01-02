@@ -24,7 +24,7 @@ from app.voice_api import router as voice_router
 from app.voice_ws import ws_router
 from app.modules.auth.router import router as auth_router
 from app.modules.auth.signup.router import router as signup_router, admin_router as signup_admin_router
-from app.modules.auth.dependencies import get_current_user
+from app.modules.auth.dependencies import get_current_user, get_current_user_released
 from app.modules.users.models import User
 from app.modules.auth.bootstrap import seed_test_users_if_missing
 from app.modules.catalog.router import router as catalog_router, student_router as student_catalog_router
@@ -64,12 +64,54 @@ vectorstore = None
 # never the shared default index (that leaked one student's PDF into everyone's answers).
 _USER_VECTORSTORES: "dict[int, object]" = {}
 _USER_VECTORSTORE_CAP = 200
+# Text of one PDF kept in the database (about 1,000 pages).
+_SAVED_PDF_CHARS = 3_000_000
+
+
+def _keep_pdf(user_id: int, store: object) -> None:
+    if len(_USER_VECTORSTORES) >= _USER_VECTORSTORE_CAP and user_id not in _USER_VECTORSTORES:
+        _USER_VECTORSTORES.pop(next(iter(_USER_VECTORSTORES)))
+    _USER_VECTORSTORES[user_id] = store
+
+
+def _saved_pdf(user_id: int):
+    """The student's PDF from the database, after a restart dropped it from memory."""
+    from langchain_core.documents import Document
+
+    from app.core.database import SessionLocal
+    from app.modules.student_learning import saved_state
+    from app.services.vector_service import InMemoryDocVectorStore
+
+    with SessionLocal() as db:
+        rows = saved_state.load(db, user_id, "pdf")
+    if not rows:
+        return None
+    return InMemoryDocVectorStore([Document(page_content=r["text"], metadata={"page": r.get("page") or 0}) for r in rows])
+
+
+def _save_pdf(user_id: int, docs: list) -> bool:
+    from app.core.database import SessionLocal
+    from app.modules.student_learning import saved_state
+
+    rows, room = [], _SAVED_PDF_CHARS
+    for d in docs:
+        # PostgreSQL text cannot hold NUL, which some PDFs contain.
+        text = (d.page_content or "").replace("\x00", "")
+        room -= len(text)
+        if room < 0:
+            break
+        rows.append({"text": text, "page": document_page(d)})
+    with SessionLocal() as db:
+        return saved_state.save(db, user_id, "pdf", rows)
 
 
 def _store_for_user(user_id: int | None):
     global vectorstore
     if user_id is not None and user_id in _USER_VECTORSTORES:
         return _USER_VECTORSTORES[user_id]
+    if user_id is not None and (saved := _saved_pdf(user_id)) is not None:
+        _keep_pdf(user_id, saved)
+        return saved
     if vectorstore is None:
         vectorstore = load_vector_store()
     return vectorstore
@@ -91,7 +133,8 @@ if "*" in _raw_origins and not _ALLOWED_ORIGINS:
     )
 _ALLOW_ORIGIN_REGEX = os.environ.get(
     "ALLOWED_ORIGIN_REGEX",
-    r"https?://(localhost|127\.0\.0\.1)(:\d+)?|https?://.*\.ngrok(-free)?\.(app|io|dev)",
+    # Anyone can open an ngrok address, so tunnels are not trusted: list yours in ALLOWED_ORIGINS.
+    r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
 )
 
 app.add_middleware(
@@ -193,10 +236,11 @@ def _startup() -> None:
 
     def _warm_embeddings():
         try:
-            from app.services.voice_performance import warm_embeddings_sync
+            from app.services.voice_performance import warm_embeddings_sync, warm_turn_sync
 
             if warm_embeddings_sync():
                 logger.info("BGE embeddings pre-warmed for voice RAG")
+                warm_turn_sync()
         except Exception as exc:
             logger.warning("Embedding pre-warm failed (non-fatal): %s", exc)
 
@@ -534,7 +578,7 @@ async def tutor_qa_answer_for_query(query: str, user_id: int | None = None) -> t
 
 @app.post("/upload")
 async def upload_pdf(
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
     file: UploadFile = File(...),
 ):
 
@@ -551,13 +595,13 @@ async def upload_pdf(
 
     try:
         docs = process_document(file_path)
-        if len(_USER_VECTORSTORES) >= _USER_VECTORSTORE_CAP and _current_user.id not in _USER_VECTORSTORES:
-            _USER_VECTORSTORES.pop(next(iter(_USER_VECTORSTORES)))
         # In-memory and per user: create_vector_store() writes into the shared Qdrant
         # "langchain" collection (or wipes the Chroma folder), which is not safe for uploads.
         from app.services.vector_service import InMemoryDocVectorStore
 
-        _USER_VECTORSTORES[int(_current_user.id)] = InMemoryDocVectorStore(docs)
+        user_id = int(_current_user.id)
+        _keep_pdf(user_id, InMemoryDocVectorStore(docs))
+        await asyncio.to_thread(_save_pdf, user_id, docs)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to process PDF: {e}")
     finally:
@@ -576,7 +620,7 @@ async def upload_pdf(
 @app.post("/chat")
 async def chat(
     req: ChatRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     check_chat_rate_limit(_current_user.id)
     response, warning = await tutor_qa_answer_for_query(req.query, int(_current_user.id))
@@ -592,7 +636,7 @@ async def chat(
 @app.post("/auth/chat")
 async def chapter_chat(
     req: ChapterChatRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Chapter-aware chat: retrieve from the subject's ChromaDB collection,
     optionally filtered to the selected chapter IDs."""
@@ -667,7 +711,7 @@ class AnswerFeedbackRequest(BaseModel):
 @app.post("/auth/chat/feedback")
 async def answer_feedback(
     req: AnswerFeedbackRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Thumbs-down answers go to the problem log, which feeds the test set (scripts/eval)."""
     from app.services import problem_log
@@ -709,7 +753,7 @@ class TopicLessonRequest(BaseModel):
 @app.post("/auth/topic-lesson")
 async def topic_lesson(
     req: TopicLessonRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Step-by-step lesson plan for one textbook topic (cached per topic text).
 
@@ -782,7 +826,7 @@ class TopicLessonProgressRequest(BaseModel):
 @app.post("/auth/topic-lesson/progress")
 async def topic_lesson_progress(
     req: TopicLessonProgressRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """How far a lesson being built has got: {status, percent, stage, retry_in}."""
     from app.services import lesson_progress
@@ -790,6 +834,11 @@ async def topic_lesson_progress(
     if not req.chapter_ids:
         return {"status": "none", "percent": 0, "stage": ""}
     return lesson_progress.snapshot(req.chapter_ids[0], req.topic_index)
+
+
+class TopicLessonPartDone(BaseModel):
+    key: str
+    weak: bool = False
 
 
 class TopicLessonCompleteRequest(BaseModel):
@@ -800,6 +849,10 @@ class TopicLessonCompleteRequest(BaseModel):
     chapter: str | None = None
     chapter_names: list[str] | None = None
     topic_index: int
+    # Parts of the lesson gone through: {"key", "weak"}. Older clients send none.
+    parts: list[TopicLessonPartDone] | None = None
+    # False: a part ended and the topic goes on.
+    finished: bool = True
 
 
 class TopicLessonGradeRequest(BaseModel):
@@ -808,22 +861,48 @@ class TopicLessonGradeRequest(BaseModel):
     # A check question: one expected answer. A test question / explain-back: several points.
     expected: str = ""
     points: list[str] | None = None
+    # What the step taught, so an answer that goes against it is caught.
+    lesson: str = ""
 
 
 @app.post("/auth/topic-lesson/grade")
 async def topic_lesson_grade(
     req: TopicLessonGradeRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Grade a lesson answer: {"grade": ...} for a check, {"covered": [indexes]} for points."""
-    from app.services.topic_lesson import grade_check, grade_points
+    from app.services.topic_lesson import grade_answer, grade_points
 
     answer = (req.answer or "")[:2000]
     if req.points:
         points = [p[:300] for p in req.points[:8]]
         covered, not_answer = await grade_points(req.question[:500], points, answer)
         return {"covered": covered, "not_answer": not_answer}
-    return {"grade": await grade_check(req.question[:500], req.expected[:500], answer)}
+    grade, why = await grade_answer(req.question[:500], req.expected[:500], answer, req.lesson[:2500])
+    return {"grade": grade, "why": why}
+
+
+class TopicLessonAgainRequest(BaseModel):
+    question: str
+    expected: str = ""
+    answer: str = ""
+    lesson: str = ""
+    class_level: str = ""
+
+
+@app.post("/auth/topic-lesson/again")
+async def topic_lesson_again(
+    req: TopicLessonAgainRequest,
+    _current_user: Annotated[User, Depends(get_current_user_released)],
+):
+    """After two wrong answers: the idea taught another way with a new question ({} when none)."""
+    from app.services.topic_lesson import teach_again
+
+    m = re.search(r"\d+", req.class_level or "")
+    got = await teach_again(
+        f"Class {m.group(0) if m else 8}", req.lesson[:2500], req.question[:500], req.expected[:500], req.answer[:500]
+    )
+    return got or {}
 
 
 class TopicLessonInteractiveRequest(BaseModel):
@@ -841,7 +920,7 @@ class TopicLessonInteractiveRequest(BaseModel):
 @app.post("/auth/topic-lesson/interactive")
 async def topic_lesson_interactive(
     req: TopicLessonInteractiveRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Resolve a lesson-step lab or math visual for text + voice teaching steps."""
     from app.services.topic_lesson_interactive import resolve_lesson_interactive
@@ -866,7 +945,7 @@ class LessonSceneRequest(BaseModel):
 @app.post("/auth/lesson-scene")
 async def lesson_scene_rebuild(
     req: LessonSceneRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Rebuild a lesson picture after the student moves a slider: same checks, fresh captions.
 
@@ -882,7 +961,7 @@ async def lesson_scene_rebuild(
 @app.post("/auth/topic-lesson/complete")
 async def topic_lesson_complete(
     req: TopicLessonCompleteRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """Mark a topic covered after the student finished its whole lesson."""
     from app.core.database import SessionLocal
@@ -904,6 +983,8 @@ async def topic_lesson_complete(
                 chapter_id=int(req.chapter_ids[0]),
                 chapter_name=req.chapter or (req.chapter_names[0] if req.chapter_names else ""),
                 topic_index=req.topic_index,
+                parts=[p.model_dump() for p in req.parts[:40]] if req.parts is not None else None,
+                finished=req.finished,
             )
 
     try:
@@ -916,7 +997,7 @@ async def topic_lesson_complete(
 @app.post("/auth/chat/stream")
 async def chapter_chat_stream(
     req: ChapterChatRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    _current_user: Annotated[User, Depends(get_current_user_released)],
 ):
     """
     Streaming chapter chat (NDJSON).
@@ -1088,9 +1169,11 @@ async def chapter_chat_stream(
                             "affect_primary",
                             "affect_trajectory",
                             "quiz_expected",
+                            "timing",
                             "sources",
                             "grounded",
                             "llm_failed",
+                            "truncated",
                             "topic_tag",
                         )
                         if k in voice_meta
@@ -1104,6 +1187,7 @@ async def chapter_chat_stream(
                             "quiz_state",
                             "explained_points",
                             "prefers_short",
+                            "truncated",
                             "overview_next_part",
                             "overview_parts",
                             "sources",

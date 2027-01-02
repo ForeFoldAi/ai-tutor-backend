@@ -30,7 +30,7 @@ def upgrade() -> None:
     )
     op.execute("CREATE SEQUENCE IF NOT EXISTS users_account_id_seq OWNED BY users.account_id")
     op.execute(
-        "SELECT setval('users_account_id_seq', COALESCE((SELECT MAX(account_id) FROM users), 0))"
+        "SELECT setval('users_account_id_seq', COALESCE((SELECT MAX(account_id) FROM users), 0) + 1, false)"
     )
     op.alter_column(
         "users",

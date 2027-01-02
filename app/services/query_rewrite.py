@@ -56,7 +56,9 @@ def _history_block(history: list[dict], max_turns: int = 4, max_chars: int = 500
     return "\n".join(lines)
 
 
-async def rewrite_followup(query: str, history: list[dict] | None, chapter: str = "") -> str | None:
+async def rewrite_followup(
+    query: str, history: list[dict] | None, chapter: str = "", *, timeout: float = TIMEOUT_SEC
+) -> str | None:
     """Standalone search query, or None to keep the heuristic one."""
     if not needs_rewrite(query, history):
         return None
@@ -84,8 +86,8 @@ async def rewrite_followup(query: str, history: list[dict] | None, chapter: str 
         from app.services import llm_client
 
         text = await asyncio.wait_for(
-            llm_client.complete(messages, feature="chat", max_tokens=48, temperature=0.0, timeout=TIMEOUT_SEC),
-            timeout=TIMEOUT_SEC + 0.2,
+            llm_client.complete(messages, feature="chat", max_tokens=48, temperature=0.0, timeout=timeout),
+            timeout=timeout,
         )
     except Exception as exc:
         logger.debug("[REWRITE] skipped: %s", exc)

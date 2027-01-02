@@ -549,6 +549,9 @@ def _try_statistics(query: str, class_band: str) -> MathEngineResult | None:
     # "what does 2 to the power 5 actually mean?" — "mean" as a verb is not statistics.
     if not _STATS_ASK_RE.search(query):
         return None
+    # "class 0-10 10-20, freq 5 8": a table, not a list. Averaging every number in it gave 12.2 for 16.
+    if re.search(r"\bfreq|\bclass(?:es)?\b|\binterval|\d\s*(?:[-–]|to)\s*\d|\bfirst\s+\d+|\bf\s*[:=]", query, re.I):
+        return None
     nums = _extract_number_list(query)
     if len(nums) < 2:
         return None

@@ -255,6 +255,8 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().lower()
 
 
+STREAM_CUT_LINE = "\n\n(I got cut off there. Please ask me again for the rest.)"
+
 # Enough of the continuation to tell a real continuation from a restart.
 _CONTINUE_PROBE_CHARS = 80
 
@@ -932,6 +934,13 @@ def _build_messages(
         detected=detected,
         textbook=textbook_block,
     )
+    from app.services.answer_clarity import CHILD_SIMPLE
+
+    system = system + "\n\n" + CHILD_SIMPLE
+    if not image_understanding_block.strip():  # the same length and order of explaining as the chapter chat
+        from app.services.chat_brain import notes_for
+
+        system = system + "\n\nFOR THIS MESSAGE (goes before the length rules above):\n" + "\n".join(notes_for(query or ""))
     system = system + "\n\n" + _date_block(mode, has_web=bool(web_block.strip()))
     if web_block.strip():
         system = system + f"\n\n{web_block.strip()}"
@@ -1131,7 +1140,7 @@ def _prepare_turn(
             ]
         web_block = "\n\n".join(blocks)
         if web_block and voice_mode:
-            web_block += "\nThis answer is spoken: don't read out citation numbers or links — name the source once if useful."
+            web_block += "\nThis answer is spoken: don't mention result numbers, site names, or links."
     web_toggle_hint = ""
     if show_web_toggle_hint and not force_web and not voice_mode and not image_block and not sources and not web_images:
         from app.services.web_search import WEB_SEARCH_TOGGLE_HINT
@@ -1282,6 +1291,45 @@ async def chat(
     return answer, prompts
 
 
+async def _checked_stream(messages: list[dict[str, str]], query: str, max_tokens: int | None) -> AsyncIterator[str]:
+    """The typed reply with the same supplies and the same checks as the chapter chat.
+
+    The Ask window had neither (2027-01-01): a Telugu reply came with Chinese letters, a first word took
+    up to 15 s, and nothing looked at the sums.
+    """
+    from app.services import chat_brain
+    from app.services.chat_service.llm import fit_prompt_budget
+    from app.services.chat_service.qa import _answer_policy, _continue_correctly, _StockCheckinTail, _verified_answer
+    from app.services.exact_sum import ResultLast
+    from app.services.live_check import LiveCheck
+
+    messages = fit_prompt_budget(messages)
+    limit = max_tokens or 1200
+    whole, result_last, live = _StockCheckinTail(), ResultLast(), LiveCheck(query=query)
+    async for token in chat_brain.stream_answer(
+        # The free backup takes about 8,000 tokens a minute, and Telugu letters cost several each.
+        messages, small=fit_prompt_budget(messages, 9000), max_tokens=limit, mode="fast", indic=bool(chat_brain.INDIC_LETTERS.search(query))
+    ):
+        token = result_last.feed(whole.feed(token))
+        token = await live.feed(token) if token else ""
+        if token:
+            yield token
+    tail = result_last.feed(whole.flush()) + result_last.flush()
+    tail = await live.feed(tail) if tail else ""
+    if tail:
+        yield tail
+
+    async def put_right(sent: str, held: str) -> str:
+        policy = _answer_policy(query, "Mathematics", "explanation", "", voice=False)
+        if sent.strip():
+            return await _continue_correctly(messages, sent, held, policy, limit)
+        return await _verified_answer(messages, held, policy, limit, "Mathematics")
+
+    rest = await live.finish(put_right)
+    if rest:
+        yield rest
+
+
 async def chat_stream(
     db: Session,
     user: User,
@@ -1334,6 +1382,8 @@ async def chat_stream(
             if image_ids:
                 yield "\0STATUS:image_processing"
     turn = turn_task.result()
+    # Everything needed is loaded: don't hold a database connection while the AI writes.
+    await asyncio.to_thread(db.close)
     for s in statuses:
         yield s
     if turn.sources or turn.web_images:
@@ -1346,16 +1396,18 @@ async def chat_stream(
     messages = turn.messages
     parts: list[str] = []
     try:
-        async for token in _stream_mistral_async(
-            messages, max_tokens=turn.plan.max_tokens, feature="assistant"
+        async for token in (
+            _stream_mistral_async(messages, max_tokens=turn.plan.max_tokens, feature="assistant")
+            if voice_mode
+            else _checked_stream(messages, query, turn.plan.max_tokens)
         ):
             parts.append(token)
             yield token
     except Exception:
         # Every provider rate-limited or down: end the turn with a reply, not a broken stream.
         logger.warning("assistant LLM stream failed", exc_info=True)
-        if not "".join(parts).strip():
-            yield turn.fallback
+        # Never leave half an answer looking like a whole one.
+        yield STREAM_CUT_LINE if "".join(parts).strip() else turn.fallback
         return
     answer = "".join(parts).strip()
     if not answer:

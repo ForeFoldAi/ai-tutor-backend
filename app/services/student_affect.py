@@ -22,7 +22,7 @@ _AFFECT_LLM_TIMEOUT_SEC = 6.0
 
 _CLOSING_RE = re.compile(
     r"\b(thank\s*you|thanks|thank\s*u|okay?\s*,?\s*got\s+it|i\s+understand\s+now|"
-    r"that'?s\s+all|i'?m\s+done|no\s+more\s+questions?|bye|goodbye|see\s+you)\b",
+    r"that'?s\s+all|i'?m\s+done|no\s+more\s+questions?|bye|goodbye|(?<!\bto\s)see\s+you)\b",
     re.I,
 )
 _CONFUSION_RE = re.compile(

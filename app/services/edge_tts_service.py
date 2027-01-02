@@ -207,6 +207,76 @@ async def iter_edge_tts_mp3(
             yield data
 
 
+class _Trim:
+    """Edge puts ~0.23 s of silence before each sentence and ~0.8 s after it. Keep only a breath."""
+
+    LEAD, TAIL = 1280, 6400  # bytes of 16 kHz mono PCM16: 40 ms, 200 ms
+    LOUD = 100
+
+    def __init__(self) -> None:
+        self._quiet = bytearray()
+        self._started = False
+
+    def feed(self, pcm: bytes) -> bytes:
+        samples = memoryview(pcm).cast("h")
+        first = next((i for i, s in enumerate(samples) if abs(s) > self.LOUD), None)
+        if first is None:
+            self._quiet += pcm
+            return b""
+        last = next(i for i in range(len(samples) - 1, -1, -1) if abs(samples[i]) > self.LOUD) + 1
+        out = bytes(self._quiet) + pcm[: first * 2]
+        if not self._started:
+            out, self._started = out[-self.LEAD:], True
+        self._quiet = bytearray(pcm[last * 2:])
+        return out + pcm[first * 2 : last * 2]
+
+    def end(self) -> bytes:
+        return bytes(self._quiet[: self.TAIL]) if self._started else b""
+
+
+async def _mp3_fast(text: str, *, voice: str, rate_offset: int) -> AsyncIterator[bytes]:
+    """Over a line that is already open; otherwise the usual way."""
+    from app.services import edge_line
+    from app.services.tts_sanitize import sanitize_chunk_for_tts
+
+    sentence = sanitize_chunk_for_tts(text)
+    if not sentence:
+        return
+    spoken, rate, pitch, volume = prepare_voice_tts(sentence)
+    try:
+        async for data in edge_line.speak(
+            spoken or " ", voice=voice, rate=_shift_rate(rate, rate_offset), pitch=pitch, volume=volume
+        ):
+            yield data
+        return
+    except edge_line.LineDown as exc:
+        logger.debug("edge line: %s", exc)
+    finally:
+        edge_line.warm()
+    async for data in iter_edge_tts_mp3(text, voice=voice, rate_offset=rate_offset):
+        yield data
+
+
+async def iter_pcm16(text: str, *, voice: str = PRIMARY_VOICE, rate_offset: int = 0) -> AsyncIterator[bytes]:
+    """Mono 16 kHz PCM16 as Edge makes it, so the first words play while the rest is still on its way."""
+    import av
+
+    codec = av.CodecContext.create("mp3", "r")
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+    trim = _Trim()
+
+    def pcm(frames) -> bytes:
+        return b"".join(bytes(c.planes[0])[: c.samples * 2] for f in frames for c in resampler.resample(f))
+
+    async for data in _mp3_fast(text, voice=voice, rate_offset=rate_offset):
+        frames = [f for packet in codec.parse(data) for f in codec.decode(packet)]
+        if out := trim.feed(pcm(frames)):
+            yield out
+    frames = [f for packet in codec.parse(b"") for f in codec.decode(packet)]
+    if out := trim.feed(pcm([*frames, None])) + trim.end():
+        yield out
+
+
 async def synthesize_mp3(
     text: str,
     *,

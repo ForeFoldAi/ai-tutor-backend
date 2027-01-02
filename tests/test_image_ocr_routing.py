@@ -552,7 +552,7 @@ def test_both_ocr_and_vision_fail_returns_unclear(pipeline):
     assert r.status == "unclear" and r.requires_clearer_image and r.confidence == 0.0 and r.source == "none"
     assert r.ocr_text == "" and not r.questions  # nothing fabricated
     assert bundle.low_confidence
-    assert "clearer" in bundle.tutor_prompt_block
+    assert "do not say the photo is unclear" in bundle.tutor_prompt_block  # the reader failed, not the photo
     assert image_should_override_chapter_rag(r) is True
 
 

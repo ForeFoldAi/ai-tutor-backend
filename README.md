@@ -498,3 +498,7 @@ PYTHONPATH=. .venv/bin/python scripts/reextract_textbook_images.py --upload-id <
 - **Database connection errors** — confirm PostgreSQL is running and `DATABASE_URL` matches your local setup.
 - **CLIP / multimodal image search unavailable** — set `HF_TOKEN` in `.env` when `USE_MULTIMODAL_IMAGE_RETRIEVAL=true`.
 - **CORS issues** — set `ALLOWED_ORIGINS` in `.env` to your frontend origin (comma-separated).
+
+
+
+$env:CELERY_AUTOSTART="false"; .venv\Scripts\uvicorn.exe app.main:app --reload --reload-dir app --host 127.0.0.1 --port 8000

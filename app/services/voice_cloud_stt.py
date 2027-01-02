@@ -8,9 +8,11 @@ the browser transcript, so the voice tutor never depends on it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
+import weakref
 
 import httpx
 
@@ -63,6 +65,23 @@ def _hallucinated_segment(seg: dict, answering: bool = False) -> bool:
     return key in _STOCK_HALLUCINATIONS and (no_speech > 0.08 or logprob < -0.35)
 
 
+# Kept open between turns (one per event loop): a new secure connection makes the student wait longer.
+_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    if loop not in _clients:
+        _clients[loop] = httpx.AsyncClient(timeout=_TIMEOUT, limits=httpx.Limits(keepalive_expiry=120))
+    return _clients[loop]
+
+
+async def warm() -> None:
+    """Open the connection before the student's first words."""
+    if cloud_stt_enabled():
+        await _client().head(GROQ_STT_URL)
+
+
 def _keys() -> list[str]:
     return provider_keys("groq")
 
@@ -100,26 +119,26 @@ async def transcribe_cloud(
         data["prompt"] = prompt[-400:]
     payload = None
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            # Spread load across keys; a rate-limited key is parked and the next one tried.
-            for key in key_pool.ordered(_SCOPE, _keys())[:_MAX_KEY_TRIES]:
-                resp = await client.post(
-                    GROQ_STT_URL,
-                    headers={"Authorization": f"Bearer {key}"},
-                    data=data,
-                    files={"file": (name, audio, mime)},
-                )
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    break
-                logger.warning(
-                    "Groq STT key=%s status=%s body=%s", key_pool.label(key), resp.status_code, resp.text[:160]
-                )
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    ra = (resp.headers.get("Retry-After") or "").strip()
-                    key_pool.cool(_SCOPE, key, float(ra) if ra.replace(".", "", 1).isdigit() else 30.0)
-                    continue
-                return None  # 400/401 etc: another key won't help
+        client = _client()
+        # Spread load across keys; a rate-limited key is parked and the next one tried.
+        for key in key_pool.ordered(_SCOPE, _keys())[:_MAX_KEY_TRIES]:
+            resp = await client.post(
+                GROQ_STT_URL,
+                headers={"Authorization": f"Bearer {key}"},
+                data=data,
+                files={"file": (name, audio, mime)},
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                break
+            logger.warning(
+                "Groq STT key=%s status=%s body=%s", key_pool.label(key), resp.status_code, resp.text[:160]
+            )
+            if resp.status_code == 429 or resp.status_code >= 500:
+                ra = (resp.headers.get("Retry-After") or "").strip()
+                key_pool.cool(_SCOPE, key, float(ra) if ra.replace(".", "", 1).isdigit() else 30.0)
+                continue
+            return None  # 400/401 etc: another key won't help
     except Exception as exc:
         logger.warning("Groq STT failed: %s", exc)
         return None

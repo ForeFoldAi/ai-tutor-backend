@@ -105,3 +105,19 @@ class StudentTutorChat(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
+
+
+class StudentSavedState(Base):
+    """What a student keeps outside a chapter: Ask AI Tutor chats and their own uploaded PDF."""
+
+    __tablename__ = "student_saved_state"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    # "ask:free" | "ask:ask" | "ask:practice" | "ask:explain" | "pdf"
+    kind: Mapped[str] = mapped_column(String(40), primary_key=True)
+    data: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )

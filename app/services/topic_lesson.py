@@ -15,12 +15,14 @@ reused for every student. Voice (Nest) and text chat both teach from it.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import os
 import re
 import threading
+import time
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -30,7 +32,10 @@ from app.services.lesson_scene import WORD_TEMPLATES
 from app.services.lesson_scene_solve import auto_scene
 from app.services.lesson_scene_verify import scene_problems
 from app.services.lesson_scene_verify import verify_plan
+from app.services.lesson_board import fit_boards, missing as boards_missing, write_boards
 from app.services.lesson_worked import WORKED_PASS, add_worked, fit_worked, needs_worked
+from app.services.lesson_parts import chapter_parts, divide, find_part
+from app.services.lesson_clarity import CLARITY_PASS, clarify_plan, clarity_failed
 from app.services.open_ask import grade_open_ask, is_open_ask
 from app.services.topic_lesson_interactive import drop_unmatched_interactives
 
@@ -58,7 +63,7 @@ _ORDINALS = {
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "last": -1,
 }
 _NUM_RE = re.compile(
-    r"\b(?:topic|lesson|section|part)\s*(?:no\.?|number)?\s*(\d{1,2}|" + "|".join(_ORDINALS) + r")\b"
+    r"\b(?:topics?|lesson|section|part)\s*(?:no\.?|number)?\s*(\d{1,2}|" + "|".join(_ORDINALS) + r")\b"
     r"|\b(\d{1,2})(?:st|nd|rd|th)?\s+topic\b"
     r"|\b(" + "|".join(_ORDINALS) + r")\s+topic\b",
     re.I,
@@ -216,7 +221,7 @@ def topic_page_range(topics: list[dict], i: int, chunks: list[Any], end_matter_p
     return start, max(stop, start + 1)
 
 
-def topic_text(chunks: list[Any], start: int, stop: int, *, last_topic: bool) -> tuple[str, list[int]]:
+def topic_text(chunks: list[Any], start: int, stop: int, *, last_topic: bool, cap: int = _MAX_TOPIC_CHARS) -> tuple[str, list[int]]:
     """Text of pages [start, stop) in book order; the last topic stops at the exercises."""
     parts: list[str] = []
     pages: list[int] = []
@@ -238,7 +243,7 @@ def topic_text(chunks: list[Any], start: int, stop: int, *, last_topic: bool) ->
         parts.append(f"[page {p}]\n{text}")
         pages.append(p)
     joined = "\n\n".join(parts)
-    return joined[:_MAX_TOPIC_CHARS], pages
+    return joined[:cap], pages
 
 
 def chapter_text(chunks: list[Any]) -> str:
@@ -281,7 +286,7 @@ def locate_topics(titles: list[str], full: str) -> list[int | None]:
     return out
 
 
-def topic_slice(full: str, spans: list[int | None], i: int) -> tuple[str, list[int]] | None:
+def topic_slice(full: str, spans: list[int | None], i: int, cap: int = _MAX_TOPIC_CHARS) -> tuple[str, list[int]] | None:
     """Text from topic i's heading to the next found heading (the last one stops at the exercises)."""
     start = spans[i]
     if start is None:
@@ -300,7 +305,7 @@ def topic_slice(full: str, spans: list[int | None], i: int) -> tuple[str, list[i
     pages = sorted({page0, *(int(p) for p in re.findall(r"\[page (\d+)\]", text))})
     if not text.startswith("[page"):
         text = f"[page {page0}]\n{text}"
-    return text[:_MAX_TOPIC_CHARS], pages
+    return text[:cap], pages
 
 
 _FIG_RE = re.compile(r"\bFig(?:ure)?\.?\s*(\d+\.\d+)", re.I)
@@ -366,7 +371,7 @@ def figure_owners(slices: list[str]) -> dict[str, set[int]]:
     return owners
 
 
-def rehome_figure_captions(slices: list[str], i: int, owners: dict[str, set[int]]) -> str:
+def rehome_figure_captions(slices: list[str], i: int, owners: dict[str, set[int]], cap: int = _MAX_TOPIC_CHARS) -> str:
     """Topic ``i``'s text with captions of figures owned by another topic taken out and the
     captions of its own figures (printed inside another topic's text) put in, after the marker
     of the page they are printed on, so the planner and the page lookup see them."""
@@ -388,7 +393,7 @@ def rehome_figure_captions(slices: list[str], i: int, owners: dict[str, set[int]
             inserts.setdefault(at, []).append(m.group(0).strip())
     for at in sorted(inserts, reverse=True):
         text = text[:at] + "".join(f"{c}  " for c in inserts[at]) + text[at:]
-    return text[:_MAX_TOPIC_CHARS]
+    return text[:cap]
 
 
 def figure_page_of(slices: list[str], num: str) -> int | None:
@@ -1492,6 +1497,13 @@ def _worked_failed(notes: list[str]) -> bool:
     return any(n.startswith("worked pass failed") for n in notes)
 
 
+def _plan_prompt(class_level: str, subject_name: str, chapter_name: str, topic_title: str) -> tuple[str, str]:
+    return _SYSTEM.format(level=_level(class_level)), (
+        f"SUBJECT: {subject_name}\nCLASS: {class_level}\nCHAPTER: {chapter_name}\n"
+        f"TOPIC: {topic_title}\n\nTOPIC TEXT:\n"
+    )
+
+
 def plan_topic(
     source: str,
     *,
@@ -1558,11 +1570,7 @@ def plan_topic(
             if ok:
                 _save(key, {"plan": plan, "warnings": warnings, "topic": topic_title, "polished": True})
             return plan, warnings
-        system = _SYSTEM.format(level=_level(class_level))
-        head = (
-            f"SUBJECT: {subject_name}\nCLASS: {class_level}\nCHAPTER: {chapter_name}\n"
-            f"TOPIC: {topic_title}\n\nTOPIC TEXT:\n"
-        )
+        system, head = _plan_prompt(class_level, subject_name, chapter_name, topic_title)
         # Long topics are cut to fit the provider's input limit (else HTTP 413 on every key).
         # Grounding checks below still use the full text.
         prompt_source = fit_plan_source(source, system + head)
@@ -1695,20 +1703,281 @@ def fit_step_figures(plan: dict, figures: dict[str, dict]) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def clear_plan(plan: dict, source: str, *, upload_id: str, topic_title: str, class_level: str, subject_name: str, complete=None, again: bool = True) -> dict:
+    """The plan with every step in its understandable wording (lesson_clarity), rewritten once per
+    saved lesson. When the AI is busy the steps done so far are kept and the rest wait for the next open."""
+    key = _plan_key(upload_id, topic_title, source)
+    if (_load(key) or {}).get("clarity_pass") == CLARITY_PASS:
+        return plan
+    with _lock_for(key):
+        hit = _load(key) or {}
+        if hit.get("clarity_pass") == CLARITY_PASS:
+            return hit.get("plan") or plan
+        if any(st.get("clear") for st in (hit.get("plan") or {}).get("steps") or []):
+            plan = hit["plan"]  # part-done earlier
+        if hit.get("clarity_pass"):  # written under older rules: do every step again
+            plan = {**plan, "steps": [{k: v for k, v in st.items() if k not in ("clear", "clear_tried")} for st in plan["steps"]]}
+        live = complete is None
+        if live:
+            from app.services.llm_client import complete_sync as complete
+        lesson_progress.stage("clarity")
+        plan, notes = clarify_plan(plan, source, class_level, subject_name, complete)
+        logger.info("[LESSON] %r clarity: %s", topic_title, notes)
+        if hit.get("plan") and any(n.startswith("clearer") for n in notes):
+            _save(key, {**hit, "plan": plan, "warnings": (hit.get("warnings") or []) + notes,
+                        "clarity_pass": 0 if clarity_failed(notes) else CLARITY_PASS})
+    if live and again and clarity_failed(notes):
+        # The AI hit its per-minute limit part-way: finish it for the next opening, not now.
+        _finish_later(key, lambda: clear_plan(plan, source, again=False, upload_id=upload_id, topic_title=topic_title,
+                                              class_level=class_level, subject_name=subject_name))
+    return plan
+
+
+_BOARD_WAIT_SEC = 8.0
+
+
+def with_boards(plan: dict, source: str, *, upload_id: str, topic_title: str, class_level: str, subject_name: str) -> dict:
+    """The plan with its screen boards (lesson_board), written once per saved lesson. Waits a few seconds at most:
+    a slow AI finishes in the background, and the student sees the plain wording this time."""
+    key = _plan_key(upload_id, topic_title, source)
+    hit = _load(key) or {}
+    saved = {i: st["board"] for i, st in enumerate((hit.get("plan") or {}).get("steps") or []) if st.get("board")}
+
+    def merged(boards: dict[int, dict], base: dict) -> dict:
+        return {**base, "steps": [{**st, **({"board": boards[i]} if i in boards else {})} for i, st in enumerate(base["steps"])]}
+
+    plan = merged(saved, plan)
+    with _locks_guard:
+        if not boards_missing(plan, subject_name) or f"board:{key}" in _finishing:
+            return plan
+        _finishing.add(f"board:{key}")
+    box: dict[int, dict] = {}
+
+    def work() -> None:
+        try:
+            from app.services.llm_client import complete_sync
+
+            boards, notes = write_boards(plan, class_level, subject_name, complete_sync)
+            logger.info("[LESSON] %r boards: %d written, %s", topic_title, sum(bool(b["text"]) for b in boards.values()), notes)
+            box.update(boards)
+            with _lock_for(key):
+                now = _load(key) or {}
+                if boards and now.get("plan"):  # a board whose step was reworded meanwhile is dropped by its "of"
+                    _save(key, {**now, "plan": merged(boards, now["plan"])})
+        except Exception as exc:  # noqa: BLE001 - the plain wording still teaches
+            logger.warning("[LESSON] boards skipped: %s", exc)
+        finally:
+            with _locks_guard:
+                _finishing.discard(f"board:{key}")
+
+    thread = threading.Thread(target=work, name="lesson-board", daemon=True)
+    thread.start()
+    if not saved:  # a few steps still without a board are not worth a wait at every opening
+        thread.join(_BOARD_WAIT_SEC)
+    return merged(dict(box), plan)
+
+
+_finishing: set[str] = set()
+
+
+def _finish_later(key: str, run, tries: int = 5, gap: float = 90.0) -> None:
+    with _locks_guard:
+        if key in _finishing:
+            return
+        _finishing.add(key)
+
+    def work() -> None:
+        try:
+            for _ in range(tries):
+                time.sleep(gap)
+                run()
+                if (_load(key) or {}).get("clarity_pass") == CLARITY_PASS:
+                    return
+        except Exception as exc:  # noqa: BLE001 - the next opening tries again
+            logger.warning("[LESSON] clarity could not finish: %s", exc)
+        finally:
+            with _locks_guard:
+                _finishing.discard(key)
+
+    threading.Thread(target=work, name="lesson-clarity", daemon=True).start()
+
+
 def _topic_source(
-    topics: list[dict], titles: list[str], i: int, chunks: list[Any], outline: dict | None
+    topics: list[dict], titles: list[str], i: int, chunks: list[Any], outline: dict | None, cap: int = _MAX_TOPIC_CHARS
 ) -> tuple[str, list[int]] | None:
     """The topic's own text: from its heading to the next topic's heading; when the heading is
     not in the text, from its page to the next topic's page."""
     if not chunks:
         return None
     full = chapter_text(chunks)
-    cut = topic_slice(full, locate_topics(titles, full), i)
+    cut = topic_slice(full, locate_topics(titles, full), i, cap)
     if cut is None and all(t.get("page") is not None for t in topics):
         end_matter = (outline or {}).get("end_matter_page")
         start, stop = topic_page_range(topics, i, chunks, end_matter)
-        cut = topic_text(chunks, start, stop, last_topic=i == len(topics) - 1)
+        cut = topic_text(chunks, start, stop, last_topic=i == len(topics) - 1, cap=cap)
     return cut
+
+
+_MIN_EXTRA_CHARS = 2500  # a shorter rest is the closing exercises, not teaching text
+_MAX_EXTRAS = 3
+_PARTS_WAIT_SEC = 6.0
+_parts_tried: dict[str, float] = {}
+_extras_turn = threading.Lock()  # one add-on lesson at a time: live chat shares the AI's limits
+
+
+def left_out_texts(source: str, full: str, class_level: str, subject_name: str, chapter_name: str, title: str) -> list[str]:
+    """What the lesson could not be written from: a long topic is cut to the AI's input limit, and
+    "Square Numbers" lost all of Square Roots that way. Returned in pieces that each fit."""
+    system, head = _plan_prompt(class_level, subject_name, chapter_name, title)
+    used = fit_plan_source(source, system + head).rstrip()
+    at = full.find(used[-80:]) if len(used) > 200 else -1
+    if at < 0:
+        return []
+    rest = full[at + 80 :].strip()
+    out: list[str] = []
+    while len(rest) >= _MIN_EXTRA_CHARS and len(out) < _MAX_EXTRAS:
+        piece = fit_plan_source(rest, system + head + " (continued 9)")
+        if not piece:
+            break
+        out.append(piece)
+        rest = rest[len(piece) :].strip()
+    return out
+
+
+def merge_plans(base: dict, extras: list[dict]) -> dict:
+    """One lesson out of a topic's lesson and its add-ons, in book order."""
+    plan = {**base, "steps": list(base.get("steps") or [])}
+    have = {(s.get("title") or "").strip().lower() for s in plan["steps"]}
+    for n, x in enumerate(extras, 1):
+        offset = len(plan["steps"])
+        tag = lambda ids, n=n: [f"x{n}{i}" for i in ids or []]  # noqa: E731 - "c1" is in every plan
+        new = [s for s in x.get("steps") or [] if (s.get("title") or "").strip().lower() not in have]
+        have |= {(s.get("title") or "").strip().lower() for s in new}
+        plan["steps"] += [{**s, **({"checklist_ids": tag(s["checklist_ids"])} if s.get("checklist_ids") else {}),
+                           **({"goal_id": f"x{n}{s['goal_id']}"} if s.get("goal_id") else {})} for s in new]
+        known = {(t.get("term") or "").lower() for t in plan.get("hard_terms") or []}
+        plan["hard_terms"] = [*(plan.get("hard_terms") or []), *(
+            {**t, "first_step": offset + int(t["first_step"]) if str(t.get("first_step", "")).isdigit() else offset}
+            for t in x.get("hard_terms") or [] if (t.get("term") or "").lower() not in known)]
+        plan["content_checklist"] = [*(plan.get("content_checklist") or []), *({**c, "id": f"x{n}{c.get('id')}"} for c in x.get("content_checklist") or [])]
+        plan["goals"] = [*(plan.get("goals") or []), *({**g, "id": f"x{n}{g.get('id')}", "checklist_ids": tag(g.get("checklist_ids"))} for g in x.get("goals") or [])]
+        plan["summary"] = [*(plan.get("summary") or []), *(x.get("summary") or [])[:3]]
+        plan["exam_questions"] = [*(plan.get("exam_questions") or []), *({**q, **({"checklist_ids": tag(q["checklist_ids"])} if q.get("checklist_ids") else {})} for q in x.get("exam_questions") or [])]
+        back = plan.get("explain_back") or {}
+        plan["explain_back"] = {**back, "points": [*(back.get("points") or []), *((x.get("explain_back") or {}).get("points") or [])[:2]][:7]}
+    return plan
+
+
+def _whole_topic(
+    plan: dict, source: str, figures: dict, pages: list[int], *, topics: list[dict], titles: list[str], i: int, chunks: list[Any],
+    outline: dict | None, cid: str, chapter_name: str, subject_name: str, class_level: str, build_now: bool = False,
+) -> tuple[dict, dict, list[int]]:
+    """The plan with the add-on lessons that are ready, divided into parts. An add-on not written yet is
+    written in the background for the next opening, so nobody waits for it. Never fails the lesson."""
+    try:
+        cap = 10**7
+        slices = [(_topic_source(topics, titles, j, chunks, outline, cap) or ("", []))[0] for j in range(len(titles))]
+        owners = figure_owners(slices)
+        full = rehome_figure_captions(slices, i, owners, cap)
+        texts = left_out_texts(source, full, class_level, subject_name, chapter_name, titles[i])
+        segments, sources, extras = [len(plan["steps"])], [source], []
+        for n, text in enumerate(texts, 1):
+            own = sorted({int(p) for p in re.findall(r"\[page (\d+)\]", text)})
+            # The page the text starts on is marked before it.
+            before = re.findall(r"\[page (\d+)\]", full[: max(0, full.find(text[:80]))])
+            own = sorted({*own, *([int(before[-1])] if before else [])})
+            figs = {k: v for k, v in topic_figures([cid], own).items() if i in owners.get(re.sub(r"\(\d+\)$", "", k), {i})}
+            name = f"{titles[i]} (continued {n})"
+            key = _plan_key(cid, name, text)
+            scope = dict(upload_id=cid, topic_title=name, class_level=class_level, subject_name=subject_name)
+
+            def write(text=text, figs=figs, scope=scope) -> None:
+                got, _ = plan_topic(text, chapter_name=chapter_name, figure_keys=set(figs), **scope)
+                if got:
+                    with_boards(clear_plan(got, text, **scope), text, **scope)
+
+            hit = _load(key) or {}
+            if not (hit.get("plan") and hit.get("clarity_pass") == CLARITY_PASS):
+                if build_now:
+                    write()
+                    hit = _load(key) or {}
+                else:
+                    _write_extra_later(key, write)
+            # In order: a later piece is not taught before one that is still missing.
+            if not hit.get("plan") or hit.get("clarity_pass") != CLARITY_PASS:
+                break
+            x = drop_unmatched_interactives(fit_boards(fit_worked(fit_step_figures(hit["plan"], figs), subject_name)), titles[i], class_level, subject_name)
+            extras.append(x)
+            figures = {**figs, **figures}
+            pages = sorted({*pages, *own})
+            sources.append(text)
+        for n, x in enumerate(extras, 1):
+            before_n = len(plan["steps"])
+            plan = merge_plans(plan, [x]) if n == 1 else merge_plans(plan, [{**x}])
+            segments.append(len(plan["steps"]) - before_n)
+        plan = _with_parts(plan, segments, sources, full, topics[i], titles[i], cid, wait=None if build_now else _PARTS_WAIT_SEC)
+    except Exception as exc:  # noqa: BLE001 - the plain lesson still teaches
+        logger.warning("[LESSON] %r parts skipped: %s", titles[i], exc)
+    return plan, figures, pages
+
+
+def _write_extra_later(key: str, write) -> None:
+    """Write one add-on lesson in the background; the next opening of the topic includes it."""
+    from app.services.llm_client import seconds_until_available
+
+    if seconds_until_available("topic_lesson") > 0:
+        return
+    with _locks_guard:
+        if f"extra:{key}" in _finishing:
+            return
+        _finishing.add(f"extra:{key}")
+
+    def work() -> None:
+        try:
+            with _extras_turn:
+                write()
+        except Exception as exc:  # noqa: BLE001 - the next opening tries again
+            logger.warning("[LESSON] add-on lesson not written: %s", exc)
+        finally:
+            with _locks_guard:
+                _finishing.discard(f"extra:{key}")
+
+    threading.Thread(target=work, name="lesson-extra", daemon=True).start()
+
+
+def _with_parts(plan: dict, segments: list[int], sources: list[str], full: str, topic: dict, title: str, cid: str, wait: float | None) -> dict:
+    subs = [s for s in topic.get("subtopics") or [] if s.get("key") and s.get("title")]
+    sections: list[tuple[str, str, str]] = []
+    spans = [(s, at) for s, at in zip(subs, locate_topics([s["title"] for s in subs], full)) if at is not None] if len(subs) >= 2 else []
+    if len(spans) >= 2:
+        tkey = str(topic.get("key") or "")
+        if spans[0][1] >= 600:
+            sections.append((f"{tkey}::getting started", "Getting started", full[: spans[0][1]]))
+        ends = [at for _, at in spans[1:]] + [len(full)]
+        sections += [(s["key"], s["title"], full[at:end]) for (s, at), end in zip(spans, ends)]
+    args = dict(upload_id=cid, topic_key=str(topic.get("key") or ""), topic_title=title, segments=segments, sources=sources, sections=sections)
+    done = divide(plan, **args)
+    if done.get("parts") and (sections or "hook_setup" in done or wait is not None):
+        return done
+    if wait is not None:  # refused a moment ago: do not make every student wait for another try
+        tried = _parts_tried.get(f"{cid}:{title}", 0.0)
+        if time.monotonic() - tried < 600:
+            return done
+        _parts_tried[f"{cid}:{title}"] = time.monotonic()
+    box: list[dict] = []
+
+    def work() -> None:
+        try:
+            from app.services.llm_client import complete_sync
+
+            box.append(divide(plan, **args, complete=complete_sync))
+        except Exception as exc:  # noqa: BLE001 - the steps are listed without parts this time
+            logger.warning("[LESSON] %r not divided into parts: %s", title, exc)
+
+    thread = threading.Thread(target=work, name="lesson-parts", daemon=True)
+    thread.start()
+    thread.join(wait)
+    return box[0] if box else done
 
 
 def build_topic_lesson(
@@ -1722,6 +1991,7 @@ def build_topic_lesson(
     topic_index: int | None = None,
     current_index: int | None = None,
     complete=None,
+    extras_now: bool = False,
     resolve_only: bool = False,
     match_content: bool = False,
 ) -> dict | None:
@@ -1745,6 +2015,9 @@ def build_topic_lesson(
     titles = [str(t["title"]) for t in topics]
     if topic_index is None:
         topic_index = resolve_topic_index(topic_ref, titles, current_index)
+    start_step: int | None = None
+    if topic_index is None and (part := find_part(str(cid), topic_ref, [str(t.get("key") or "") for t in topics])):
+        topic_index, start_step = part  # "teach me square roots": one part of a topic
     outline: dict | None = None
     chunks: list[Any] = []
     if topic_index is None and match_content and topic_ref.strip():
@@ -1759,6 +2032,7 @@ def build_topic_lesson(
             "topic_title": titles[topic_index],
             "total_topics": len(titles),
             "next_topic_title": titles[topic_index + 1] if topic_index + 1 < len(titles) else "",
+            **({"start_step": start_step} if start_step is not None else {}),
         }
     if not chunks:
         outline, chunks = chapter_outline_and_chunks(**kw)
@@ -1800,8 +2074,21 @@ def build_topic_lesson(
         return None
     if warnings:
         logger.info("[LESSON] %r plan warnings: %s", titles[topic_index], warnings[:5])
-    plan = fit_worked(fit_step_figures(plan, figures), subject_name)
+    plan = clear_plan(
+        plan, source, upload_id=str(cid), topic_title=titles[topic_index],
+        class_level=class_level, subject_name=subject_name, complete=complete,
+    )
+    if complete is None:
+        plan = with_boards(
+            plan, source, upload_id=str(cid), topic_title=titles[topic_index], class_level=class_level, subject_name=subject_name
+        )
+    plan = fit_boards(fit_worked(fit_step_figures(plan, figures), subject_name))
     plan = drop_unmatched_interactives(plan, titles[topic_index], class_level, subject_name)
+    if complete is None:
+        plan, figures, pages = _whole_topic(
+            plan, source, figures, pages, topics=topics, titles=titles, i=topic_index, chunks=chunks, outline=outline,
+            cid=str(cid), chapter_name=chapter_name, subject_name=subject_name, class_level=class_level, build_now=extras_now,
+        )
     return {
         "topic_index": topic_index,
         "topic_title": titles[topic_index],
@@ -1848,8 +2135,14 @@ def mark_topic_complete(
     chapter_id: int,
     chapter_name: str,
     topic_index: int,
+    parts: list[dict] | None = None,
+    finished: bool = True,
 ) -> bool:
-    """Count a topic as covered once its lesson was finished (all steps, explain-back, test)."""
+    """Count a topic as covered once its lesson was finished (all steps, explain-back, test).
+
+    ``parts`` ({"key", "weak"}): the parts the student went through. With them only those are
+    counted, and one whose questions were missed is kept as "needs practice". ``finished`` False:
+    a part ended, the topic goes on."""
     from app.modules.student_learning.service import ensure_scope_or_reset
     from app.modules.student_learning.topic_progress import list_chapter_topics, mark_topic_keys_covered
 
@@ -1859,12 +2152,20 @@ def mark_topic_complete(
     if not 0 <= topic_index < len(topics):
         return False
     t = topics[topic_index]
-    keys = [k for k in [t.get("key"), *[s.get("key") for s in t.get("subtopics") or []]] if k]
+    subs = [s.get("key") for s in t.get("subtopics") or [] if s.get("key")]
+    weak: dict[str, bool] = {}
+    if parts is not None:
+        allowed = {*subs, *(p["key"] for p in (chapter_parts(str(chapter_id)).get(t.get("key")) or {}).get("parts") or [])}
+        weak = {p["key"]: bool(p.get("weak")) for p in parts if p.get("key") in allowed}
+        keys = [*weak, *([t["key"]] if finished and t.get("key") else [])]
+    else:
+        keys = [k for k in [t.get("key") if finished else None, *(subs if finished else [])] if k]
     mark_topic_keys_covered(
         db,
         user_id=user.id,
         chapter_id=chapter_id,
         keys=keys,
+        weak=weak,
         topics=topics,
         subject_name=subject_name,
         chapter_name=chapter_name,
@@ -1901,13 +2202,19 @@ def point_covered(point: str, answer: str) -> bool:
 
 _GRADES = ("PARTIALLY_CORRECT", "NOT_AN_ANSWER", "INCORRECT", "CORRECT")
 
-_CHECK_SYSTEM = (
-    "A school student answered a quick check question right after a lesson. Grade by meaning, not wording: "
-    "CORRECT when the reply states the key idea of the expected answer, even in a few simple words (do not require "
-    "every detail or the exact terms); PARTIALLY_CORRECT when it gets only part of the idea; INCORRECT when it is a "
-    "real attempt that is wrong; NOT_AN_ANSWER when the student is not answering (a new question, a request, a remark "
-    'about something else). JSON only: {"grade":"..."}'
-)
+_CHECK_SYSTEM = """You check a school student's answer to a question asked right after a short lesson.
+Work in this order:
+1. says: what the student's words claim, in a few words.
+2. conflict: true when that claim goes against the lesson or the expected answer (opens / closes, more / less, all / some, a wrong number, name or reason), else false.
+3. grade:
+- INCORRECT: a real try that is wrong. Whenever conflict is true, the grade is INCORRECT, even if many words match the expected answer.
+- CORRECT: it gives the key idea of the expected answer and is true in the lesson. Simple or broken English, short words and spelling slips are fine. Do not ask for every detail. A true answer to the question that the lesson supports is also CORRECT, even if worded differently from the expected answer.
+- PARTIALLY_CORRECT: true, but a needed part of the idea is missing.
+- NOT_AN_ANSWER: a new question, a request or a remark, not a try at this question.
+The same words as the expected answer do not make it right: judge what the student is claiming.
+4. why: only when INCORRECT, else "". One sentence of at most 22 easy words, said to the student ("You ..."): name the exact slip in their thinking, using the lesson. Never say the expected answer, only what went wrong. No words like parity or partially. "Your answer is wrong" is useless.
+JSON only: {"says":"...","conflict":true or false,"grade":"...","why":"..."}"""
+
 _POINTS_SYSTEM = (
     "A school student answered a question. For each numbered point, decide if the answer states that idea, in any "
     "words. Be fair but do not give credit for a point the answer does not contain. "
@@ -1917,31 +2224,156 @@ _POINTS_SYSTEM = (
 )
 
 
-async def grade_check(question: str, expected: str, answer: str) -> str:
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9.]+", (text or "").lower())).strip(" .")
+
+
+def _signs(text: str) -> str:
+    """The maths signs _plain leaves out: "-2" was marked right for "2"."""
+    return "".join(re.findall(r"[-+*/^<>=√%]|[²³]", (text or "").translate(str.maketrans("−–×÷", "--*/")))).lstrip("+")
+
+
+async def grade_check(question: str, expected: str, answer: str, lesson: str = "") -> str:
+    """The grade alone (see grade_answer)."""
+    return (await grade_answer(question, expected, answer, lesson))[0]
+
+
+async def grade_answer(question: str, expected: str, answer: str, lesson: str = "") -> tuple[str, str]:
+    """(one of _GRADES, or UNCERTAIN when it could not be checked; what exactly went wrong, or "").
+
+    ``lesson`` is what the student was just taught: without it "Person 2 opens all lockers" passed
+    against "Toggles every 2nd locker"."""
     from app.services.llm_client import complete
 
     # "Write one expression using 1, 2, 3, 4": the saved answer is one of many right ones.
     if exact := grade_open_ask(question, answer):
-        return exact
+        return exact, ""
+    if _plain(expected) and _plain(expected) == _plain(answer) and _signs(expected) == _signs(answer):
+        return "CORRECT", ""
     note = "\nThe expected answer is only one example: any answer that fits the question is CORRECT." if is_open_ask(question) else ""
-    fallback = "CORRECT" if point_covered(expected, answer) else "INCORRECT"
+    told = f"Lesson: {lesson}\n" if lesson else ""
     try:
         raw = await complete(
             [
                 {"role": "system", "content": _CHECK_SYSTEM},
-                {"role": "user", "content": f"Question: {question}\nExpected: {expected}\nStudent: {answer}{note}"},
+                {"role": "user", "content": f"{told}Question: {question}\nExpected: {expected}\nStudent: {answer}{note}"},
             ],
             feature="chat",
-            max_tokens=200,
+            max_tokens=260,
             temperature=0.0,
             timeout=20.0,
             mode="fast",
         )
     except Exception as exc:
+        # Shared words cannot tell "opens" from "closes": say nothing about right or wrong.
         logger.warning("[LESSON] grade_check failed: %s", exc)
-        return fallback
-    raw = re.sub(r"<think>[\s\S]*?</think>", "", raw or "").upper()
-    return next((g for g in _GRADES if g in raw), fallback)
+        return "UNCERTAIN", ""
+    grade = _read_grade(raw)
+    why = _read_why(raw, expected, f"{lesson} {question} {answer}") if grade == "INCORRECT" else ""
+    # "64 is 4 cubed" as the reason tells the answer (4) before the second try.
+    told = _numbers(why) & _numbers(expected) - _numbers(question) - _numbers(answer)
+    return grade, "" if told else why
+
+
+def _read_why(raw: str, expected: str, known: str) -> str:
+    """The one-line reason, only when it is safe to say: short, no new numbers, answer not given away."""
+    m = re.search(r'"why"\s*:\s*"((?:[^"\\]|\\.)*)"', re.sub(r"<think>[\s\S]*?</think>", "", raw or ""))
+    if not m:
+        return ""
+    try:
+        why = json.loads(f'"{m.group(1)}"').strip()
+    except json.JSONDecodeError:
+        return ""
+    if not 4 <= len(why.split()) <= 32 or _numbers(why) - _numbers(known):
+        return ""
+    want, said = _plain(expected), _plain(why)
+    if want and f" {want} " in f" {said} ":
+        return ""
+    key = _content_words(expected)
+    # "Person 2 toggles every 2nd locker" as the reason is the answer itself.
+    if len(key) >= 3 and len(key & _content_words(why)) / len(key) > 0.7:
+        return ""
+    return why if why[-1] in ".!?" else f"{why}."
+
+
+_TEACH_AGAIN = """A student of {level} answered twice and is still wrong. Teach this one idea again in a NEW way.
+- explain: 45 to 90 words. First find the student's mistake in your head and teach against it. Take one smaller or easier real case of the SAME idea (not a comparison with something else) and go through it completely: what we have, what happens, why, and what it shows. End with the idea in one line. Sentences of 8 to 15 everyday words joined by because and so, not a string of tiny facts. Speak to the student; no greeting, no praise, no symbols like * and #.
+- question: ONE new question, at most 25 words, on the same idea but a different case from the first question and from your example. It must have one clear right answer that follows from your explanation. The answer must not be sitting in the question.
+- answer: the right answer, at most 20 words.
+Use only facts from the lesson. For sums, list every number and count them carefully.
+Example of the way to explain: "Take the number 6 and look for numbers that multiply to give it. 1 times 6 makes 6, so 1 and 6 are partners. 2 times 3 also makes 6, so 2 and 3 are partners. That gives four factors, 1, 2, 3 and 6, and every one has a different partner. Partners always come in twos, so the count is even."
+JSON only: {{"explain":"...","question":"...","answer":"..."}}"""
+
+_TEACH_AGAIN_CHECK = """You check a teacher's short explanation, a question and its answer before a weak student sees them.
+Go through the explanation one sentence at a time and work out every count, sum and claim yourself. Then answer the question yourself.
+ok is false when any sentence is untrue or misleading, when "always", "never" or "all" is not really true, when the example does not show the idea, or when the given answer is wrong or not the only right one.
+JSON only: {"ok": true or false, "problem": "..."}"""
+
+
+async def teach_again(level: str, lesson: str, question: str, expected: str, answer: str) -> dict[str, str] | None:
+    """Another way in after two wrong answers, with a new question. None when none could be trusted
+    or the student would wait too long (the lesson then gives the answer and asks again at the end)."""
+    try:
+        async with asyncio.timeout(12.0):
+            for _ in range(2):  # a refused draft usually has one slip: a second draft is often fine
+                if got := await _teach_again(level, lesson, question, expected, answer):
+                    return got
+            return None
+    except asyncio.TimeoutError:
+        logger.info("[LESSON] teach_again took too long")
+        return None
+
+
+async def _teach_again(level: str, lesson: str, question: str, expected: str, answer: str) -> dict[str, str] | None:
+    from app.services.answer_clarity import unclear
+    from app.services.equation_check import check_equations
+    from app.services.llm_client import complete
+
+    asked = f"Lesson: {lesson}\nFirst question: {question}\nIts answer: {expected}\nStudent said: {answer or 'I do not know'}"
+    try:
+        raw = await complete(
+            [{"role": "system", "content": _TEACH_AGAIN.format(level=level)}, {"role": "user", "content": asked}],
+            feature="topic_lesson", max_tokens=500, temperature=0.3, timeout=12.0, mode="fast",
+        )
+        m = re.search(r"\{[\s\S]*\}", re.sub(r"<think>[\s\S]*?</think>", "", raw or ""))
+        got = json.loads(m.group(0)) if m else {}
+        out = {k: str(got.get(k) or "").strip() for k in ("explain", "question", "answer")}
+        if not (35 <= len(out["explain"].split()) <= 120 and 3 <= len(out["question"].split()) <= 35):
+            return None
+        if not out["answer"] or len(out["answer"].split()) > 30 or _plain(out["question"]) == _plain(question):
+            return None
+        if not check_equations(f"{out['explain']}\n{out['answer']}").ok:
+            return None
+        if any("longer than" in w or "tiny facts" in w for w in unclear(out["explain"], level)):
+            return None
+        if unsupported_names(out["explain"], f"{asked} {lesson}"):
+            return None
+        # A second model answers the new question from the explanation: a wrong key would teach a wrong thing.
+        solved = await complete(
+            [
+                {"role": "system", "content": _TEACH_AGAIN_CHECK},
+                {"role": "user", "content": f"Text: {out['explain']}\nQuestion: {out['question']}\nGiven answer: {out['answer']}"},
+            ],
+            feature="lesson_clarity", max_tokens=1500, temperature=0.0, mode="reason",
+        )
+        if not re.search(r'"ok"\s*:\s*true', solved or "", re.I):
+            logger.info("[LESSON] teach_again refused by the checker")
+            return None
+        return out
+    except Exception as exc:
+        logger.warning("[LESSON] teach_again failed: %s", exc)
+        return None
+
+
+def _read_grade(raw: str) -> str:
+    text = re.sub(r"<think>[\s\S]*?</think>", "", raw or "")
+    m = re.search(r'"grade"\s*:\s*"?([A-Za-z_]+)', text)
+    said = (m.group(1) if m else text).upper()
+    grade = next((g for g in _GRADES if g in said), "UNCERTAIN")
+    # It noticed a clash with the lesson: that answer is never praised.
+    if grade in ("CORRECT", "PARTIALLY_CORRECT") and re.search(r'"conflict"\s*:\s*true', text, re.I):
+        return "INCORRECT"
+    return grade
 
 
 async def grade_points(question: str, points: list[str], answer: str) -> tuple[list[int], bool]:

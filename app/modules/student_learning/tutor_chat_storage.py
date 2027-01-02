@@ -23,6 +23,9 @@ _EXTRAS_KEYS = (
     "rating",
     # Topic lesson progress under the answer (topic, part, score) — survives a reload.
     "lesson_card",
+    # Ask AI Tutor web search results.
+    "web_images",
+    "web_sources",
 )
 
 
@@ -67,6 +70,16 @@ def sanitize_chat_messages(raw: list) -> list[dict]:
             row["extras"] = extras
         cleaned.append(row)
     return cleaned
+
+
+def merge_messages(stored: list[dict], incoming: list[dict]) -> list[dict]:
+    """``incoming`` added to ``stored``: a tab that has not seen a message must not delete it."""
+    by_id = {m["id"]: m for m in stored}
+    by_id.update({m["id"]: m for m in incoming})
+    merged = list(by_id.values())
+    if all(m.get("created_at") for m in merged):
+        merged.sort(key=lambda m: m["created_at"])
+    return merged[-_CHAT_MESSAGE_CAP:]
 
 
 def thread_title(messages: list[dict], *, fallback: str = "Chat") -> str:

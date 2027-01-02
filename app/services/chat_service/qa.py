@@ -76,9 +76,10 @@ class _StockCheckinTail:
 
     def feed(self, token: str) -> str:
         self._buf += token
-        # Emit through the last sentence end that is followed by more text.
+        # Emit through the last sentence or line end that is followed by more text. Bullets and
+        # formulas have no full stop: without the line end the whole list arrived at once.
         m = None
-        for m in re.finditer(r"[.!?…](?:[\"'”’)\]]*)\s+", self._buf):
+        for m in re.finditer(r"[.!?…](?:[\"'”’)\]]*)\s+|\S[^\S\n]*\n\s*", self._buf):
             pass
         if m is None:
             return ""
@@ -94,16 +95,19 @@ class _StockCheckinTail:
         return tail
 
 
-async def _llm_retrieval_query(query: str, history: list[dict] | None, chapter: str, current: str) -> str:
+async def _llm_retrieval_query(
+    query: str, history: list[dict] | None, chapter: str, current: str, *, voice: bool = False
+) -> str:
     """Standalone search query for a context-dependent follow-up; *current* otherwise."""
     from app.services.chapter_scope import is_gap_check_query
-    from app.services.query_rewrite import rewrite_followup
+    from app.services.query_rewrite import TIMEOUT_SEC, rewrite_followup
     from app.services.voice_chapter_vocab import is_chapter_overview_request
 
     if is_chapter_overview_request(query) or is_gap_check_query(query):
         return current
     try:
-        better = await rewrite_followup(query, history, chapter)
+        # On a call the student is waiting in silence: the word rules take over sooner.
+        better = await rewrite_followup(query, history, chapter, timeout=0.9 if voice else TIMEOUT_SEC)
     except Exception:
         return current
     return better or current
@@ -398,6 +402,40 @@ def _chapter_topics_list_reply(**kwargs: Any) -> str | None:
         return try_chapter_topics_list_reply(db, **kwargs)
 
 
+_ONE_TOPIC = re.compile(  # "show me topic 2", "explain all the topics": not a plain list
+    r"\btopic\s+(?!in\b|of\b|from\b|list\b|names?\b|please\b|present\b|covered\b)\w|\btopics\s+\d|\b(explain|teach|each|detail\w*|describe|about)\b", re.I
+)
+_ABOUT_CHAPTER = re.compile(r"\b(topics?|chapters?|lessons?|units?|syllabus)\b", re.I)
+
+
+def _chapter_topics_answer(query: str, chapter_ids: list[str] | None, *, spoken: bool, **place: str) -> tuple[str, str]:
+    """(ready topic list, "") when asked for the list; ("", note naming the real topics) for another question about the chapter."""
+    from app.core.database import SessionLocal
+    from app.modules.student_learning import topic_progress as tp
+
+    if not chapter_ids or not (_ABOUT_CHAPTER.search(query) or tp.is_chapter_topics_list_query(query)):
+        return "", ""
+    try:
+        with SessionLocal() as db:
+            meta = tp.resolve_chapter_meta_from_upload(db, int(str(chapter_ids[0]).strip()))
+        name = place.get("chapter") or meta.get("chapter_name") or ""
+        topics = tp.list_chapter_topics(
+            chapter_id=int(str(chapter_ids[0]).strip()), chapter_name=name,
+            **{k: place.get(k) or meta.get(k) or "" for k in ("board", "class_level", "subject_name")},
+        )
+    except Exception as exc:
+        logger.warning("topic list not ready: %s", type(exc).__name__)
+        return "", ""
+    if not topics:
+        return "", ""
+    if tp.is_chapter_topics_list_query(query) and not _ONE_TOPIC.search(query):
+        return tp.format_chapter_topics_list_answer(topics, chapter_label=name or "this chapter", spoken=spoken), ""
+    return "", (
+        tp.chapter_toc_context_block(topics).replace("(cover each one; do not skip)", "(the only main topics)")
+        + "\nIf you name the chapter's topics, use exactly these names and this number of topics. Anything smaller is a part of one of them, never a topic."
+    )
+
+
 def _overview_doc_budget(info: dict, default: int) -> int:
     """Raw-page budget for a whole-chapter walkthrough (its topic excerpts carry the content)."""
     if not info.get("overview"):
@@ -614,12 +652,37 @@ def _best_chunk_fallback(query: str, docs: list, *, min_score: int = 0) -> str:
     return f"Here's what your textbook says: {snippet}"
 
 
+def _busy_with_math(math_block: str, *, voice: bool = False) -> str:
+    """The AI is busy, but the maths engine already worked the sum out: give that answer."""
+    final = re.search(r"Final answer \(use exactly\):\s*(.+)", math_block or "")
+    if not final:
+        return ""
+    answer = final.group(1).strip()
+    if voice:
+        spoken = answer.replace("**", "").replace("$", "")
+        if re.search(r"[\\^_{}]", spoken):
+            return ""
+        return f"The answer is {spoken.rstrip('.')}. I'm a little slow right now, so ask me again in a moment for the steps."
+    steps = re.search(r"Solution \(use these lines under \*\*Solution\*\*\):\n(.+?)\n\s*\nFinal answer", math_block, re.S)
+    concept = re.search(r"^Concept:\s*(.+)", math_block, re.M)
+    parts = [
+        concept.group(1).strip() if concept else "",
+        f"**Solution**\n{steps.group(1).strip()}" if steps else "",
+        f"**Final Answer**\n{answer}",
+        "I'm a little slow right now. Ask me again in a moment if you want it explained more.",
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
 def _busy_with_book(query: str, docs: list) -> str:
     """The AI is busy or failed: say so first, then the book's own words if they really match."""
     book = _best_chunk_fallback(query, docs, min_score=2) if docs else ""
     prefix = "Here's what your textbook says: "
     if not book or book == ANSWER_NOT_IN_CHAPTER or not book.startswith(prefix):
         return CHAT_LLM_BUSY
+    asked = set(re.findall(r"\d{2,}", query or ""))
+    if asked and not any(n in book for n in asked):
+        return CHAT_LLM_BUSY  # "square root of 1936" must not be answered with a passage about 324
     return (
         "I'm a little slow right now, so here is what your textbook says for now:\n\n"
         f"> {book[len(prefix):]}\n\n"
@@ -1317,7 +1380,7 @@ async def chapter_aware_qa(
             # A post-processing failure must not throw away a good model answer.
             logger.warning("finalize_direct_answer failed, keeping raw answer: %s", exc)
     except FileNotFoundError:
-        answer = _best_chunk_fallback(effective_query, docs)
+        answer = _busy_with_book(effective_query, docs)
     except Exception as exc:
         logger.error("Mistral call failed: %s: %s", type(exc).__name__, exc)
         answer = CHAT_LLM_BUSY
@@ -1515,6 +1578,40 @@ async def _match_ncert_answer(
     return answer
 
 
+async def _continue_correctly(
+    messages: list[dict], sent: str, held: str, policy, token_limit: int | None
+) -> str:
+    """The rest of an answer whose next step was wrong. ``sent`` has reached the student already."""
+    from app.services.equation_check import check_equations, correction_note
+    from app.services.live_check import rest_of_answer
+
+    report = check_equations(sent + held)
+    # Numbers put right where that is safe; used when the second try is no better.
+    fixed = report.text[len(sent):] if report.text.startswith(sent) else held
+    if report.ok:
+        return fixed
+    note = (
+        f"{correction_note(report)}\n\nThe student already has everything up to here:\n"
+        f"\"{sent.strip()[-300:]}\"\nWrite only what comes after it, correctly. Do not repeat it."
+    )
+    try:
+        again = await _cs()._call_mistral_async(
+            list(messages) + [{"role": "assistant", "content": sent + held}, {"role": "user", "content": note}],
+            max_tokens=token_limit,
+            empty_fallback="",
+            temperature=0.0,
+            mode="reason" if policy.mode == "fast" else policy.mode,
+        )
+    except Exception as exc:
+        logger.warning("corrected continuation failed: %s", exc)
+        return fixed
+    again = rest_of_answer(sent, again or "")
+    second = check_equations(sent + again)
+    if again.strip() and len(second.wrong) < len(report.wrong) and second.text.startswith(sent):
+        return second.text[len(sent):]
+    return fixed
+
+
 async def _verified_answer(
     messages: list[dict],
     answer: str,
@@ -1579,6 +1676,273 @@ def _answer_policy(query: str, subject_name: str, answer_type: str, math_overrid
     )
 
 
+async def _asked_pictures(query: str, history: list[dict] | None, chapter_ids: list[str] | None) -> list[dict] | None:
+    """The pictures the student asked to see, found before the words are written so that both agree. None: not ready yet."""
+    from app.services.image_service.caption_search import search_chapter_figures
+
+    topic = query
+    if not _image_hint_terms(query):  # "show me a picture": of what we were just talking about
+        topic = f"{query} {next((str(t.get('content') or '') for t in reversed(history or []) if t.get('role') == 'user'), '')}".strip()
+    try:
+        async with asyncio.timeout(8):
+            found = await asyncio.to_thread(search_chapter_figures, topic, chapter_ids, explicit=True)
+            return await _select_related_images_for_answer(topic, f"The student wants to see this: {topic}", found, retrieved_docs=[], chapter_ids=chapter_ids)
+    except TimeoutError:  # just after a restart; the search goes on in its thread and is ready for the next ask
+        logger.warning("asked pictures: not ready in time")
+        return None
+    except Exception as exc:
+        logger.warning("asked pictures not found: %s", type(exc).__name__)
+        return []
+
+
+async def _whole_chapter_stream(
+    query: str, *, typed: str = "", collection_name: str, chapter_ids: list[str] | None, class_level: str, board: str,
+    subject_name: str, chapter: str, chapter_names: list[str] | None, history: list[dict] | None,
+    agent_mode: str | None, prefers_short: bool, explained_points: list[str] | None,
+    lesson_context: str | None, student_key: str, meta: dict | None,
+    emit_images: Callable[[list[dict]], Awaitable[None]] | None, photo: Any | None = None,
+    spoken: bool = False, mark: Callable[[str], None] = lambda step: None,
+    lab: Callable[[str], Awaitable[None]] | None = None, words_done: Callable[[], Awaitable[None]] | None = None,
+) -> AsyncIterator[str]:
+    """Typed chat, and voice calls (``spoken``), answered from the whole chapter (see chat_brain). Yields nothing when the older route
+    must answer: the walkthrough's Continue button, or a chapter with no stored text."""
+    from app.services import chat_brain
+    from app.services.answer_guard import check_in_verdict, verdict_block
+    from app.services.image_service.image_intent_extractor import (
+        activity_numbers_cited_in_text, figure_numbers_cited_in_text, is_chapter_figure_list_ask,
+    )
+    from app.services.exact_sum import ResultLast
+    from app.services.live_check import LiveCheck
+
+    looking_for = chat_brain.about(f"{query} {photo.retrieval_query}" if photo else query, history)
+    text, chunks, in_parts = await chat_brain.load_chapter(collection_name, chapter_ids, chapter_names, looking_for)
+    if not text:
+        return
+    mark("book")
+    if spoken:  # "seven times eight" is checked like "7 times 8"
+        from app.services.answer_match import words_to_number
+
+        typed = words_to_number(typed or query)
+        if table := chat_brain.spoken_table(typed):
+            query = typed = table
+    place = dict(subject_name=subject_name, chapter=chapter, board=board, class_level=class_level)
+    signed_in = bool(student_key and student_key.isdigit())
+    if signed_in:
+        try:
+            left = await asyncio.to_thread(
+                _topics_left_reply, user_id=int(student_key), query=query, chapter_ids=chapter_ids, **place
+            )
+        except Exception:
+            left = None
+        if left:
+            yield left
+            return
+    # The same list as the Mastered menu. Left to itself, the AI names subtopics as topics, differently each time.
+    listed, toc = await asyncio.to_thread(_chapter_topics_answer, query, chapter_ids, spoken=spoken, **place)
+    if listed:
+        yield listed
+        return
+    said = typed if spoken else query
+    verdict = check_in_verdict(said, history, class_level=class_level or "") if chat_brain.looks_like_an_answer(said) else None
+    notes = chat_brain.spoken_notes(typed) if spoken else chat_brain.notes_for(typed or query, prefers_short=prefers_short)
+    agent = "" if spoken else _normalize_agent_mode(agent_mode)  # the voice server sends "ask" for every turn
+    if agent == "practice":
+        notes.append("Practice mode: mark what the student just answered, if anything, then give ONE next question. "
+                     "After a first wrong try give one hint and let them try again, not the answer.")
+    elif agent == "ask":
+        notes.append("Quick question mode: under 60 words, no question at the end.")
+    wants_pictures = not photo and bool(
+        _is_image_request(query) or is_chapter_figure_list_ask(query)
+        or figure_numbers_cited_in_text(query) or activity_numbers_cited_in_text(query)
+    )
+    asked_pictures = await _asked_pictures(query, history, chapter_ids) if wants_pictures else None
+    if photo:
+        notes = [n for n in notes if n == chat_brain.DANGER_NOTE]  # the length rules are for typed questions
+        notes.append("The student sent a photo with this message. What it says:\n" + photo.tutor_prompt_block + "\n" + (photo.math_prompt_block or "")
+                     + "\nFirst write the question you read in the photo in one short line, so that the student can check it. If the photo shows their own working, "
+                     "work the sum out yourself first, then say which step is right and where the first mistake is. Simple words, short lines.")
+    if asked_pictures:
+        notes.append("The app shows these textbook pictures right under your reply: "
+                     + "; ".join(str(r.get("caption") or r.get("figure_number") or "a picture")[:160] for r in asked_pictures[:5])
+                     + ". Talk only about these pictures, and say only what these captions and the chapter tell, because you cannot see them yourself. "
+                     "1 to 3 short sentences on what to look at, then answer anything else asked. Never say that you cannot show or draw pictures.")
+    elif wants_pictures and asked_pictures is None:
+        notes.append("The textbook pictures are still loading. If the student asked to SEE one, say in one short sentence that the picture is still loading and to ask again "
+                     "in a minute, then tell in words what it looks like. Never say that you cannot show pictures.")
+    elif asked_pictures is not None:
+        notes.append("NO picture is shown under this reply, even if earlier replies had one: none was found for this. Never write that a picture is below. If the student asked to SEE one, say so kindly in a few words and describe it "
+                     "in words instead. If they only asked what an activity, figure or exercise is about, just answer from the chapter.")
+    if verdict is not None:
+        notes.append(verdict_block(verdict))
+    else:
+        notes.append(await chat_brain.worked_answer(typed or query, history, 1.5 if spoken else chat_brain.SOLVE_SEC))
+    notes.append(active_topic_lesson_block(lesson_context))
+    notes.append(toc)
+    # With a chat behind it, "next" means what follows the last message; the app's own guess jumped elsewhere.
+    asked = typed if typed and history and len(typed.split()) <= 3 and not spoken else query
+    messages = chat_brain.build_messages(
+        asked, text, parts=in_parts, class_level=class_level, subject=subject_name, chapter=chapter, history=history, notes=notes,
+        spoken=spoken,
+    )
+    small = chat_brain.build_messages(
+        asked, chat_brain.best_parts(chunks, looking_for, chat_brain.SMALL_CHARS), parts=True, turns_kept=4,
+        class_level=class_level, subject=subject_name, chapter=chapter, history=history, notes=notes, spoken=spoken,
+    )
+    mark("prompt")
+    policy = _answer_policy(query, subject_name, "explanation", "", voice=False)
+    hard = policy.mode == "hard" and not spoken
+    limit = 350 if spoken else 1200 + (policy.extra_tokens if hard else 0)
+    finish: dict[str, Any] = {}
+    live = LiveCheck(query=query, verdict=verdict, docs=chunks, chapter_ids=chapter_ids, chapter_names=chapter_names)
+    from app.services.image_service.caption_search import search_chapter_figures
+
+    # Found while the answer is being written; which ones to show is decided against the finished answer.
+    # Captions only (about 1 s): the full ranking took up to 22 s on a chapter's first question.
+    found_task = None
+    if asked_pictures is None and len(query.split()) > 2 and not (_is_mathematics_subject(subject_name) and re.search(r"\d", query)):
+        found_task = _observe(asyncio.create_task(asyncio.to_thread(
+            search_chapter_figures, query, chapter_ids, explicit=False
+        )))
+    parts: list[str] = []
+    started = False
+    # Whole sentences and lines only: the sum checker read "7 × 7 = 4" before the "9" came and showed 499.
+    whole, result_last = _StockCheckinTail(), ResultLast()
+    if spoken:
+        result_last.flush()  # spoken words have no lines: it would hold back the first sentence
+    try:
+        async for token in chat_brain.stream_answer(
+            messages, small=small, max_tokens=limit, mode="hard" if hard else "fast", finish=finish,
+            indic=bool(chat_brain.INDIC_LETTERS.search(typed or query)) and not spoken,
+            hedge=chat_brain.VOICE_HEDGE_SEC if spoken else None,
+        ):
+            if not started:
+                mark("AI")
+            started = True
+            token = result_last.feed(whole.feed(token))
+            token = await live.feed(token) if token else ""
+            if token:
+                parts.append(token)
+                yield token
+        if not started:
+            return
+        tail = result_last.feed(whole.flush()) + result_last.flush()
+        tail = await live.feed(tail) if tail else ""
+        if tail:
+            parts.append(tail)
+            yield tail
+
+        async def _put_right(sent: str, held: str) -> str:
+            if sent.strip():
+                return await _continue_correctly(messages, sent, held, policy, limit)
+            return await _verified_answer(messages, held, policy, limit, subject_name, meta=meta)
+
+        rest = await live.finish(_put_right)
+        if rest:
+            parts.append(rest)
+            yield rest
+    except Exception as exc:
+        logger.warning("whole-chapter answer stopped: %s: %s", type(exc).__name__, exc)
+        if not "".join(parts).strip():
+            return  # nothing on screen yet: the older route answers
+        finish["reason"] = "length"
+    answer = "".join(parts)
+    if not answer.strip():
+        return
+    if words_done:
+        await words_done()
+        yield ""
+
+    outside = bool(chat_brain._OUTSIDE.search(answer[:200]))
+    docs = [] if outside or len(answer.split()) < 12 else chat_brain.passages_behind(answer, chunks)
+    if meta is not None:
+        # False shows "Not found in your chapter": only for a real answer from outside it, not for a kind word.
+        meta["sources"], meta["grounded"] = sources_from_docs(docs), True if docs else (
+            False if outside or re.match(r"\W*(who|what|when|where|which|why|how)\b", typed or query, re.I) else None)
+        meta["answer_mode"] = policy.mode
+        if finish.get("reason") == "length":
+            meta["truncated"] = True
+        if docs:
+            from app.services.voice_tutor import topic_key
+
+            key, seen = topic_key(query), list(explained_points or [])
+            meta["explained_points"] = (seen + [key] if key and key not in seen else seen)[-20:]
+    from app.services.problem_log import log_turn
+
+    log_turn(query, answer, history, dict(meta or {}), subject=subject_name or "", class_level=class_level or "",
+             chapter=chapter or "", channel="voice" if spoken else "chat", answer_mode=policy.mode)
+
+    async def _pictures() -> list[dict]:
+        if asked_pictures is not None:
+            return asked_pictures
+        if found_task is None or not docs or len(answer.split()) < 30:
+            return []
+        found = await found_task
+        return await _select_related_images_for_answer(query, answer, found, retrieved_docs=docs, chapter_ids=chapter_ids)
+
+    async def _lab() -> None:
+        # "Hi!" answered with "How can I help you with squares?" is not about squares.
+        told = " ".join(s for s in re.split(r"(?<=[.!?])\s+", answer) if not s.endswith("?"))
+        if lab and len(told.split()) >= 10 and not _HELLO.match(query) and not chat_brain._OUTSIDE.search(answer):
+            await lab(told)
+
+    async def _topic() -> None:
+        if not signed_in or not docs:
+            return
+        from app.modules.student_learning.topic_progress import record_turn_topic_progress, turn_topic_tag
+        from app.services.learning_intelligence.clients.lia_client import emit_chat_user_question
+
+        turn = dict(query=query, chapter_ids=chapter_ids, **place)
+        pages = _top_doc_pages(docs)
+        _in_background(record_turn_topic_progress, student_user_id=int(student_key), doc_pages=pages, scope_title=None, **turn)
+        _in_background(
+            emit_chat_user_question, student_user_id=int(student_key), school_id=None, understanding_scores=None,
+            agent_mode=agent_mode, last_assistant=next((t.get("content") or "" for t in reversed(history or []) if t.get("role") == "assistant"), ""), **turn,
+        )
+        if meta is not None:
+            meta["topic_tag"] = await asyncio.to_thread(lambda: turn_topic_tag(doc_pages=pages, scope_title=None, **turn))
+
+    pictures, *_ = await asyncio.gather(
+        asyncio.wait_for(_pictures(), chat_brain.EXTRAS_SEC), asyncio.wait_for(_topic(), chat_brain.EXTRAS_SEC),
+        asyncio.wait_for(_lab(), chat_brain.EXTRAS_SEC),
+        return_exceptions=True,
+    )
+    if isinstance(pictures, BaseException):
+        logger.warning("pictures skipped: %s: %s", type(pictures).__name__, pictures)
+        pictures = []
+    if emit_images:
+        await emit_images(pictures)
+        yield ""
+
+
+_HELLO = re.compile(r"^\W*(?:hi|hello|hey|good (?:morning|afternoon|evening|night)|thanks?|thank you|bye|how are you|can you hear)\b", re.I)
+
+
+async def _voice_lab(query, answer, class_level, subject_name, emit_maths, emit_science) -> None:
+    """The interactive panel that fits a spoken answer, if one does. From the ready-made ones only, so no AI call."""
+    from app.services.math_lesson.service import safe_finalize_math_answer
+    from app.services.science_experiment.service import finalize_science_answer
+
+    try:
+        if emit_maths and _is_mathematics_subject(subject_name):
+            _, panel = await asyncio.to_thread(
+                safe_finalize_math_answer, answer, query, class_level=class_level, subject_name=subject_name,
+                allow_fallback=True,  # no history: an old topic's lab must not follow a new question
+            )
+            emit = emit_maths
+        elif emit_science and _is_science_subject(subject_name):
+            _, panel = await asyncio.to_thread(
+                finalize_science_answer, answer, query, class_level=class_level, subject_name=subject_name, allow_llm_pass2=False,
+            )
+            emit = emit_science
+        else:
+            return
+    except Exception as exc:
+        logger.warning("voice lab skipped: %s", type(exc).__name__)
+        return
+    if panel:
+        await emit(panel, answer)
+
+
 async def chapter_aware_qa_stream(
     query: str,
     *,
@@ -1626,6 +1990,16 @@ async def chapter_aware_qa_stream(
     Optionally invokes *emit_related_images* when ranked images are ready
     (usually during the first tokens, without blocking retrieval).
     """
+    import time
+
+    began = time.perf_counter()
+    typed = query  # "next" becomes the next topic's name below
+
+    def _mark(step: str) -> None:
+        """When each step ended, in ms from the start: the voice server's timeline shows them."""
+        if voice_mode and voice_metadata_out is not None:
+            voice_metadata_out.setdefault("timing", {}).setdefault(step, round((time.perf_counter() - began) * 1000))
+
     if overview_part and not voice_mode:
         from app.services.voice_chapter_vocab import is_chapter_overview_request
 
@@ -1735,6 +2109,44 @@ async def chapter_aware_qa_stream(
         voice_metadata_out["quiz_state"] = quiz_state_out
         voice_metadata_out["prefers_short"] = prefers_short
 
+    photo = None
+    if image_ids and student_user_id is not None and not voice_mode:
+        from app.modules.image_understanding.service import understand as read_photo
+
+        if emit_status:
+            await emit_status({"type": "image_processing"})
+            yield ""
+        photo = await read_photo(
+            image_ids, query, user_id=int(student_user_id), class_level=class_level, subject_name=subject_name, board=board
+        )
+        if photo and emit_status:
+            await emit_status({
+                "type": "image_understood", "image_type": photo.result.image_type, "intent": photo.intent, "confidence": photo.result.confidence,
+            })
+    if not (image_ids and photo is None) and not quiz_feedback_block and not overview_part:
+        answered = False
+
+        async def lab(answer: str) -> None:
+            await _voice_lab(query, answer, class_level, subject_name, emit_math_lesson, emit_science_experiment)
+
+        async def words_done() -> None:
+            # The voice server speaks the last sentence now, not after the pictures are found.
+            if emit_status:
+                await emit_status({"type": "text_end"})
+
+        async for piece in _whole_chapter_stream(
+            query if (query or "").strip() or not photo else "Please help me with what is in this photo.", typed=typed, photo=photo, collection_name=collection_name, chapter_ids=chapter_ids, class_level=class_level, board=board,
+            subject_name=subject_name, chapter=chapter, chapter_names=chapter_names, history=conversation_history,
+            agent_mode=agent_mode, prefers_short=prefers_short, explained_points=explained_points,
+            lesson_context=lesson_context, student_key=student_key, meta=voice_metadata_out,
+            emit_images=emit_related_images, spoken=voice_mode, mark=_mark,
+            lab=lab if voice_mode else None, words_done=words_done if voice_mode else None,
+        ):
+            answered = True
+            yield piece
+        if answered:
+            return
+
     recent_hist, session_mem = prepare_conversation_inputs(
         conversation_history,
         memory=conversation_memory,
@@ -1817,7 +2229,10 @@ async def chapter_aware_qa_stream(
     if offer_query != query:
         retrieval_query = offer_query
     elif not skip_retrieval:
-        retrieval_query = await _llm_retrieval_query(query, recent_hist, chapter, retrieval_query)
+        retrieval_query = await _llm_retrieval_query(
+            query, recent_hist, chapter, retrieval_query, voice=voice_mode
+        )
+    _mark("question")
     from app.services.chat_service.turn_rules import wants_new_content
 
     # "Teach me something new" has no topic words of its own — search the chapter itself.
@@ -1837,7 +2252,7 @@ async def chapter_aware_qa_stream(
         from app.modules.image_understanding.service import understand as understand_images
         from app.modules.image_understanding.prompts import image_should_override_chapter_rag
 
-        bundle = await understand_images(
+        bundle = photo or await understand_images(  # the photo is deleted once it has been read
             image_ids,
             query,
             user_id=int(student_user_id),
@@ -1908,6 +2323,15 @@ async def chapter_aware_qa_stream(
 
     def _prefetch_valid() -> bool:
         return bool(prefetch_query) and (effective_query or "").strip() == prefetch_query.strip()
+
+    async def _guidance_result() -> dict | None:
+        """Hints about this student. On a call they may hold the answer back only briefly."""
+        if voice_mode:
+            await asyncio.wait({guidance_task}, timeout=0.25)
+            if not guidance_task.done():
+                guidance_task.cancel()
+                return None
+        return await guidance_task
 
     from app.services.section_heading import HeadingScope
 
@@ -1985,6 +2409,7 @@ async def chapter_aware_qa_stream(
                 return
         except Exception:
             logger.exception("chapter topics list reply failed (stream)")
+    _mark("search")
 
     if skip_retrieval:
         early, effective_query, coverage_guidance = None, query, ""
@@ -2044,6 +2469,7 @@ async def chapter_aware_qa_stream(
     if docs and wants_new_content(query):
         docs = _least_discussed_first(docs, recent_hist)
 
+    _mark("topic check")
     await _finish_voice_presteps()
 
     use_text_format = _voice_should_use_text_format(
@@ -2116,7 +2542,7 @@ async def chapter_aware_qa_stream(
             class_level=class_level,
             scope_title=scope_title,
         )
-        if voice_metadata_out is not None:
+        if voice_metadata_out is not None and not voice_mode:  # a chip in text chat only
             from app.modules.student_learning.topic_progress import turn_topic_tag
 
             voice_metadata_out["topic_tag"] = await asyncio.to_thread(
@@ -2176,7 +2602,7 @@ async def chapter_aware_qa_stream(
             class_level=class_level,
             extra_keys=list(overview_info["topic_keys"]),
         )
-        if voice_metadata_out is not None:
+        if voice_metadata_out is not None and not voice_mode:  # a chip in text chat only
             from app.modules.student_learning.topic_progress import turn_topic_tag
 
             voice_metadata_out["topic_tag"] = await asyncio.to_thread(
@@ -2322,7 +2748,7 @@ async def chapter_aware_qa_stream(
             if mem_block:
                 messages[0]["content"] = messages[0]["content"] + "\n\n" + mem_block
         if guidance_task is not None and _prefetch_valid():
-            lia = await guidance_task
+            lia = await _guidance_result()
             if lia and lia.get("prompt_instructions"):
                 messages[0]["content"] = messages[0]["content"] + "\n\n" + lia["prompt_instructions"]
         elif student_key and student_key.isdigit():
@@ -2361,7 +2787,7 @@ async def chapter_aware_qa_stream(
             )
         prefetched: dict[str, Any] = {}
         if guidance_task is not None and _prefetch_valid():
-            prefetched["turn_guidance"] = await guidance_task
+            prefetched["turn_guidance"] = await _guidance_result()
         elif guidance_task is not None:
             guidance_task.cancel()
         # Thread: prompt building reads LIA guidance from the DB unless it was prefetched.
@@ -2624,8 +3050,9 @@ async def chapter_aware_qa_stream(
             await emit_related_images(last_imgs)
             images_emitted = True
 
+    full_answer: list[str] = []
+    shown = False  # some of the answer has reached the student
     try:
-        full_answer: list[str] = []
         llm_ok = False
         stream_temperature = None
         if voice_live_teaching and student_affect is not None:
@@ -2671,22 +3098,32 @@ async def chapter_aware_qa_stream(
         count = requested_count(query)
         # "In three sentences": held and trimmed — a fourth "Does that help?" breaks the request.
         sentence_cap = count[0] if count and count[1] == "sentences" else 0
-        # Phase 3 #15: a spoken maths answer is held until its equations are verified —
-        # once a wrong number is spoken it can't be taken back.
-        hold_for_check = bool(
-            voice_live_teaching
-            and policy.thinks
-            and _is_mathematics_subject(subject_name)
-            and os.environ.get("VOICE_HOLD_MATH_UNTIL_CHECKED", "1") not in ("0", "false", "no")
+        from app.services.answer_key import official_answer_from_messages
+        from app.services.live_check import LiveCheck
+
+        # Every sentence is checked before it goes out. Held whole only when it can be judged only
+        # whole: against the book's official answer, or cut to the sentence count asked for.
+        live = LiveCheck(
+            query=query,
+            verdict=check_in,
+            docs=docs,
+            chapter_ids=chapter_ids,
+            chapter_names=chapter_names,
+            hold=bool(sentence_cap or (policy.thinks and official_answer_from_messages(messages))),
         )
+        told_checking = False
         opening = ""
+        finish: dict[str, Any] = {}
+        _mark("prompt")
         async for token in _cs()._stream_mistral_async(
             messages,
             max_tokens=voice_token_limit,
             feature="voice" if voice_mode else "chat",
             temperature=policy.temperature if policy.temperature is not None else stream_temperature,
             mode=policy.mode,
+            finish=finish,
         ):
+            _mark("AI")
             if bridging:
                 opening += token
                 if len(opening) < len(BRIDGE_LEAD) + 8:
@@ -2703,10 +3140,16 @@ async def chapter_aware_qa_stream(
                 continue
             if lead_pending:
                 token, lead_pending = BRIDGE_LEAD + " " + token, False
-            full_answer.append(token)
-            if sentence_cap or hold_for_check:
+            token = await live.feed(token)
+            if live.holding and not told_checking and emit_status:
+                told_checking = True
+                await emit_status({"type": "status", "stage": "checking"})
+                yield ""
+            if not token:
                 continue
+            full_answer.append(token)
             await _maybe_emit_bootstrap_images("".join(full_answer))
+            shown = True
             yield token
         tail = ""
         if bridging and opening:
@@ -2719,14 +3162,35 @@ async def chapter_aware_qa_stream(
         if tail.strip():
             if lead_pending:
                 tail, lead_pending = BRIDGE_LEAD + " " + tail, False
-            full_answer.append(tail)
-            if not sentence_cap and not hold_for_check:
+            if finish.get("reason") == "length":
+                from app.services.arithmetic_check import trim_incomplete_tail
+
+                so_far = live.sent + live.held
+                whole = trim_incomplete_tail(so_far + tail)
+                tail = whole[len(so_far):] if whole.startswith(so_far) else ""
+            tail = await live.feed(tail)
+            if tail:
+                full_answer.append(tail)
                 yield tail
+
+        async def _put_right(sent: str, held: str) -> str:
+            if sent.strip():
+                return await _continue_correctly(messages, sent, held, policy, voice_token_limit)
+            whole = await _verified_answer(
+                messages, held, policy, voice_token_limit, subject_name, meta=voice_metadata_out
+            )
+            return _first_sentences(whole, sentence_cap) if sentence_cap else whole
+
+        rest = await live.finish(_put_right)
+        if rest:
+            full_answer.append(rest)
+            yield rest
         answer_text = "".join(full_answer)
-        if sentence_cap and answer_text.strip():
-            answer_text = _first_sentences(answer_text, sentence_cap)
-            yield answer_text
         llm_ok = bool((answer_text or "").strip()) and answer_text.strip() != BRIDGE_LEAD
+        if llm_ok and finish.get("reason") == "length":
+            logger.warning("answer hit the token limit (%s): %r", voice_token_limit, (query or "")[:80])
+            if voice_metadata_out is not None:
+                voice_metadata_out["truncated"] = True
         # Continue button for the next part — only after a real answer to this part.
         if llm_ok and overview_parts and overview_parts[0] < overview_parts[1] and voice_metadata_out is not None:
             voice_metadata_out["overview_next_part"] = overview_parts[0] + 1
@@ -2736,9 +3200,12 @@ async def chapter_aware_qa_stream(
             if voice_metadata_out is not None:
                 voice_metadata_out["llm_failed"] = True
             fb = VOICE_RETRY_LINE if voice_mode else CHAT_LLM_BUSY
+            worked = _busy_with_math(math_override, voice=voice_mode)
             # The model is busy / failed, but we already found the textbook passage: give the
             # student the book's own words (when they match the question) instead of only "try again".
-            if docs and not skip_retrieval and not voice_mode:
+            if worked:
+                fb = worked
+            elif docs and not skip_retrieval and not voice_mode:
                 fb = _busy_with_book(effective_query, docs)
             elif docs and not skip_retrieval:
                 book = _best_chunk_fallback(effective_query, docs)
@@ -2746,12 +3213,8 @@ async def chapter_aware_qa_stream(
                     fb = book + (
                         " I'm a little slow right now, so ask again in a moment for a fuller explanation."
                     )
-            if fb.strip():
-                answer_text = fb
-                yield fb
-            else:
-                answer_text = ANSWER_NOT_IN_CHAPTER
-                yield ANSWER_NOT_IN_CHAPTER
+            answer_text = fb
+            yield fb
         if not voice_live_teaching:
             original_len = len(answer_text)
             try:
@@ -2776,49 +3239,17 @@ async def chapter_aware_qa_stream(
                     pass
             except Exception as exc:
                 logger.warning("Stream answer finalize failed: %s", exc)
-        from app.services.chapter_scope import scrub_wrong_premise_echo
-
-        answer_text = scrub_wrong_premise_echo(
-            answer_text,
-            effective_query,
-            docs=docs,
-            chapter_names=chapter_names,
-        )
-        from app.services.arithmetic_check import fix_arithmetic_claims
-
-        from app.services.arithmetic_check import trim_incomplete_tail
-
-        checked = trim_incomplete_tail(fix_arithmetic_claims(answer_text))
         if llm_ok:
-            checked = await _verified_answer(
-                messages,
-                checked,
-                policy,
-                voice_token_limit,
-                subject_name,
-                # A spoken answer already out can only have numbers corrected; a held one can be re-solved.
-                regenerate=not voice_live_teaching or hold_for_check,
-                meta=voice_metadata_out,
+            # Already checked sentence by sentence; this only records the result for the "checked" tick.
+            await _verified_answer(
+                messages, answer_text, policy, voice_token_limit, subject_name,
+                regenerate=False, meta=voice_metadata_out,
             )
         if voice_metadata_out is not None and math_override and voice_metadata_out.get("equations_verified") is not False:
             voice_metadata_out["math_engine_solved"] = True  # the final answer came from SymPy
-        unscrubbed = checked
-        checked = scrub_false_praise(checked, check_in, query)
         turn_flags: dict = dict(voice_metadata_out or {})
-        if checked != unscrubbed:
+        if live.praise_removed:
             turn_flags["false_praise_removed"] = True
-        if chapter_ids:
-            from app.services.chat_service.images import scrub_unknown_figure_cites
-
-            checked = await asyncio.to_thread(
-                lambda: scrub_unknown_figure_cites(checked, chapter_ids, question=query)
-            )
-        if hold_for_check and llm_ok and checked.strip():
-            yield checked  # verified — now it can be spoken
-        if checked != answer_text:
-            answer_text = checked
-            if emit_clean_answer:
-                await emit_clean_answer(answer_text)
         if llm_ok:
             from app.services.problem_log import log_turn
 
@@ -3045,7 +3476,7 @@ async def chapter_aware_qa_stream(
                         agent_mode=agent_mode,
                     )
     except FileNotFoundError:
-        fb = _best_chunk_fallback(query, docs)
+        fb = VOICE_RETRY_LINE if voice_mode else _busy_with_book(query, docs)
         last_imgs = requested_figs or await _retrieve_images_for_answer(fb, llm_ok=False)
         if emit_related_images:
             await emit_related_images(last_imgs)
@@ -3054,6 +3485,18 @@ async def chapter_aware_qa_stream(
         logger.error("Mistral stream failed: %s: %s", type(exc).__name__, exc)
         if voice_metadata_out is not None:
             voice_metadata_out["llm_failed"] = True
+        worked = _busy_with_math(math_override, voice=voice_mode)
+        if worked:
+            if emit_related_images:
+                await emit_related_images(requested_figs or [])
+            yield worked
+            return
+        if not voice_mode and shown:
+            # Part of the answer is already on screen: say it stopped, don't paste the book after it.
+            if voice_metadata_out is not None:
+                voice_metadata_out.pop("llm_failed", None)
+                voice_metadata_out["truncated"] = True
+            return
         if not voice_mode and docs:
             # Every provider failed, but the textbook passage is already in hand: show it.
             if emit_related_images:

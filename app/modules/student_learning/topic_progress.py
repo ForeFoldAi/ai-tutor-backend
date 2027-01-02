@@ -52,7 +52,9 @@ _TOPICS_LIST_RE = re.compile(
     r"^\s*(?:all\s+)?(?:the\s+)?(?:topics?|sub-?topics?)\s*\??\s*$|"
     r"which\s+topics?\s+(?:are\s+)?(?:there|in|covered)\b|"
     r"table\s+of\s+contents|chapter\s+contents?\b|"
-    r"what\s+(?:is|are)\s+(?:the\s+)?(?:main\s+)?topics?\b"
+    r"what\s+(?:is|are)\s+(?:the\s+)?(?:main\s+)?topics?\b(?!\s+of\s+(?:the|this)\s+(?!chapter))|"
+    r"what\s+all\s+(?:the\s+)?topics?\b|what\s+topics?\s+(?:do|does|will|can)\b|"
+    r"(?:say|read)\s+(?:out\s+)?(?:me\s+)?(?:all\s+)?(?:the\s+)?topics?\b|^\s*(?:all\s+)?(?:the\s+)?topics?\s+please\b"
     r")",
     re.I,
 )
@@ -1107,8 +1109,12 @@ def mark_topic_keys_covered(
     scope_key: str,
     board: str = "",
     class_level: str = "",
+    weak: dict[str, bool] | None = None,
 ) -> StudentChapterProgress:
-    """Add keys to the row, drop keys no longer in the chapter's topic list, recompute %."""
+    """Add keys to the row, drop keys no longer in the chapter's topic list, recompute %.
+
+    Lesson parts the textbook does not list ("topic::part") and "weak:<key>" (needs practice) are kept
+    beside the topic keys. They never count towards the percentage."""
     from datetime import UTC, datetime
 
     row = ensure_progress_row(
@@ -1124,10 +1130,16 @@ def mark_topic_keys_covered(
     )
     valid = all_topic_keys(topics)
     old = list(row.covered_topics or [])
-    covered = [k for k in old if k in valid] if valid else old
+    extra = lambda k: "::" in k or k.startswith("weak:")  # noqa: E731
+    covered = [k for k in old if k in valid or extra(k)] if valid else old
+    for k, is_weak in (weak or {}).items():
+        if (mark := f"weak:{k}") in covered:
+            covered.remove(mark)
+        if is_weak:
+            covered.append(mark)
     # The last key is where the student is now: a topic studied again moves to the end.
     for k in keys:
-        if k in valid:
+        if k in valid or "::" in k:
             if k in covered:
                 covered.remove(k)
             covered.append(k)
@@ -1276,6 +1288,7 @@ def chapter_topic_snapshot(
         "remaining": remaining,
         "all_topics": topics,
         "topics": views,
+        "covered_keys": covered_list,
         "status": (row.status if row else "not_started"),
         "current": current,
         "next": nxt,
@@ -1315,16 +1328,17 @@ def format_chapter_topics_list_answer(
     def _label(t: dict[str, Any]) -> str:
         title = (t.get("title") or "").strip()
         num = (t.get("section_number") or "").strip()
-        return f"{num} {title}".strip() if num else title
+        return f"{num} {title}".strip() if num and not spoken else title  # "Topic 1: one point one" confuses the ear
 
     def _sub_titles(t: dict[str, Any]) -> list[str]:
         return [(s.get("title") or "").strip() for s in (t.get("subtopics") or []) if (s.get("title") or "").strip()]
 
     if spoken:
-        parts = [f"This chapter, {chapter_label}, has {n} main topics."]
+        parts = [f"This chapter has {n} main topic{'s' if n > 1 else ''}."]
         for i, t in enumerate(clean[:25], start=1):
             subs = _sub_titles(t)
-            line = f"Topic {i}: {_label(t)}."
+            line = f"Topic {i}: {_label(t)}"
+            line += "" if line[-1] in ".?!" else "."
             if summaries.get(i - 1):
                 line += f" {summaries[i - 1]}"
             elif subs:

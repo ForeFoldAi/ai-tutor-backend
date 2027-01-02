@@ -66,6 +66,40 @@ def prewarm_rag_sync(collection_name: str, chapter_ids: list[str] | None) -> boo
         return False
 
 
+def warm_turn_sync(collection_name: str = "", chapter_ids: list[str] | None = None) -> None:
+    """Everything the first question would otherwise load while the student waits.
+
+    Measured on a real call (2027-01-01): 15 s to the first answer, 0.4 s of it the AI. The chapter's
+    figure captions and the intent examples were being embedded at the same moment as the question.
+    Reads only.
+    """
+    if not warm_embeddings_sync():
+        return
+    import importlib
+
+    from app.services.conversation_intent_classifier import _load_intent_prototype_embeddings
+
+    _load_intent_prototype_embeddings()
+    for name in (
+        "section_retrieval", "math_lesson.service", "science_experiment.service", "voice_tutor",
+        "image_service.textbook_image_retrieval", "learning_intelligence.clients.lia_client",
+    ):
+        importlib.import_module(f"app.services.{name}")
+    if collection_name and chapter_ids:
+        prewarm_rag_sync(collection_name, chapter_ids)
+        from app.services.chapter_outline import get_chapter_outline
+        from app.services.image_service.caption_search import _chapter_index
+        from app.services.vector_service import fetch_chapter_chunks
+
+        # The saved topic list only: a missing one is still built by the turn that needs it.
+        if len(chapter_ids) == 1:
+            get_chapter_outline(
+                chapter_ids[0], fetch_chapter_chunks(collection_name, chapter_ids), allow_llm=False
+            )
+
+        _chapter_index([int(c) for c in chapter_ids if str(c).isdigit()])
+
+
 async def warm_voice_stack_async() -> None:
     """Async wrapper for embedding warmup (runs in thread pool)."""
     if not VOICE_EMBEDDING_WARMUP:

@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import logging
 import os
+import hashlib
 import re
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -83,7 +85,49 @@ def _figure_text(im: Any) -> str:
     return re.sub(r"\s+", " ", text)[:700]
 
 
-def _chapter_index(upload_ids: list[int]):
+_VECTOR_DIR = Path(__file__).resolve().parents[3] / "data" / "caption_vectors"
+
+
+class NotReady(Exception):
+    """The chapter's captions are not worked out yet; the student must not wait for that."""
+
+
+_one_chapter = threading.Lock()  # thirty new chapters at once held the processor for 80 s and every answer with it
+_warming: set[int] = set()
+
+
+def _caption_vectors(model: Any, texts: list[str], *, wait: bool = True) -> np.ndarray:
+    """One vector per caption. Kept in a local file named after the exact captions: a chapter takes
+    4 to 15 s of processor time, and a restart made the next student's first question wait for it."""
+    path = _VECTOR_DIR / f"{hashlib.sha1(chr(10).join(['bge-base-en-v1.5', *texts]).encode()).hexdigest()}.npy"
+    try:
+        saved = np.load(path, allow_pickle=False)
+        if saved.shape[0] == len(texts):
+            return saved
+    except (OSError, ValueError):
+        pass
+    if not wait:
+        raise NotReady
+    with _one_chapter:
+        if path.exists():
+            return _caption_vectors(model, texts, wait=False)
+        mat = np.asarray(model.embed_documents(texts), dtype=np.float32)
+        _save_vectors(path, mat)
+    return mat
+
+
+def _save_vectors(path: Path, mat: np.ndarray) -> None:
+    try:
+        _VECTOR_DIR.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
+        with open(part, "wb") as f:
+            np.save(f, mat)
+        os.replace(part, path)
+    except OSError:
+        logger.debug("caption vectors not saved", exc_info=True)
+
+
+def _chapter_index(upload_ids: list[int], *, wait: bool = True):
     from sqlalchemy import select
 
     from app.core.database import SessionLocal
@@ -130,13 +174,25 @@ def _chapter_index(upload_ids: list[int]):
     texts = [texts[i] for i in keep]
     if not images:
         return [], np.zeros((0, 1))
-    mat = np.asarray(model.embed_documents(texts), dtype=np.float32)
-    mat /= np.linalg.norm(mat, axis=1, keepdims=True) + 1e-9
+    mat = _caption_vectors(model, texts, wait=wait)
+    mat = mat / (np.linalg.norm(mat, axis=1, keepdims=True) + 1e-9)
     with _lock:
         _cache[key] = (now, images, mat)
         if len(_cache) > 128:
             _cache.pop(next(iter(_cache)))
     return images, mat
+
+
+def warm_chapter(chapter_id: int) -> None:
+    """Student opened the chapter: get its captions ready, or the first question misses its pictures."""
+    if not ENABLED:
+        return
+    try:
+        _chapter_index([int(chapter_id)])
+    except Exception as exc:
+        logger.warning("figure captions not prepared: %s", type(exc).__name__)
+    finally:
+        _warming.discard(int(chapter_id))
 
 
 def search_chapter_figures(
@@ -153,7 +209,14 @@ def search_chapter_figures(
     if not ids:
         return []
     try:
-        images, mat = _chapter_index(ids)
+        try:
+            images, mat = _chapter_index(ids, wait=explicit)
+        except NotReady:
+            todo = [i for i in ids if i not in _warming]
+            _warming.update(todo)
+            if todo:
+                threading.Thread(target=lambda: [warm_chapter(i) for i in todo], daemon=True).start()
+            return []
         if not images:
             return []
         from app.services.vector_service import _get_embedding_model

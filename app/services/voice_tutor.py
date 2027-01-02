@@ -66,7 +66,8 @@ _VOICE_EXPAND = re.compile(
 _CONFUSION = re.compile(
     r"\b(confused|don'?t\s+understand|not\s+clear|what\s+do\s+you\s+mean|huh|"
     r"no\s+idea|no\s+clue|(?:don'?t|dont)\s+know|not\s+sure|"
-    r"i\s+don'?t\s+get|still\s+confused|too\s+hard)\b",
+    r"i\s+don'?t\s+get|still\s+confused|too\s+hard)\b"
+    r"|\bi\s+(?:can'?t|cannot|can\s+not)\s+(?:say|answer|guess|explain)(?:\s+(?:it|that|this))?\s*(?=[.!,]|$)",
     re.I,
 )
 _AFFIRM = re.compile(
@@ -86,7 +87,7 @@ _QUIZ_INTENT = re.compile(
 )
 _CLOSING = re.compile(
     r"\b(thank\s*you|thanks|thank\s*u|okay?\s*,?\s*got\s+it|i\s+understand\s+now|"
-    r"that'?s\s+all|i'?m\s+done|no\s+more\s+questions?|bye|goodbye|see\s+you)\b",
+    r"that'?s\s+all|i'?m\s+done|no\s+more\s+questions?|bye|goodbye|(?<!\bto\s)see\s+you)\b",
     re.I,
 )
 
@@ -726,6 +727,12 @@ def _build_voice_messages(
         dialogue_act=dialogue_act,
         filler_phrase_played=filler_phrase_played,
     )
+    if not dialogue_act:
+        from app.services.answer_clarity import clear_rules
+
+        clear = clear_rules(class_level, voice=True)
+        if clear:
+            system = system + "\n\n" + clear
     user = build_voice_user_message(
         query, context, expand_deep=expand_deep, dialogue_act=dialogue_act, subject_name=subject_name
     )

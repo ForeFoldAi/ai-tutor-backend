@@ -138,8 +138,8 @@ def test_format_topics_list_text_and_spoken():
     assert "```" not in text
 
     spoken = format_chapter_topics_list_answer(topics, chapter_label="Light", spoken=True)
-    assert "Topic 1: 9.1 Reflection of light." in spoken
-    assert "Topic 2: 9.2 Spherical mirrors." in spoken
+    assert "Topic 1: Reflection of light." in spoken
+    assert "Topic 2: Spherical mirrors." in spoken
     assert "Which topic should we start with?" in spoken
     assert "\n" not in spoken.strip()
 

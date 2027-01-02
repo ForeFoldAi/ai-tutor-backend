@@ -13,10 +13,12 @@ from app.modules.auth.dependencies import require_roles
 from app.modules.image_understanding.errors import ImageUnderstandingError
 from app.modules.student_assistant import service as assistant_service
 from app.modules.student_assistant.schemas import (
+    AssistantHistory,
     StudentAssistantChatRequest,
     StudentAssistantChatResponse,
     StudentAssistantSuggestionsResponse,
 )
+from app.modules.student_learning import saved_state
 from app.modules.users.models import User
 
 router = APIRouter(prefix="/auth/student/assistant", tags=["student-assistant"])
@@ -39,6 +41,39 @@ def assistant_suggestions(
         greeting=assistant_service.build_greeting(current_user),
         suggested_prompts=assistant_service.mode_suggested_prompts(db, current_user, mode),
     )
+
+
+def _history_kind(agent_mode: str) -> str:
+    return f"ask:{assistant_service.normalize_agent_mode(agent_mode)}"
+
+
+@router.get("/history", response_model=AssistantHistory)
+def get_history(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_roles(Role.STUDENT))],
+    agent_mode: Annotated[str, Query()] = "free",
+):
+    return {"messages": saved_state.load(db, current_user.id, _history_kind(agent_mode))}
+
+
+@router.put("/history")
+def put_history(
+    payload: AssistantHistory,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_roles(Role.STUDENT))],
+    agent_mode: Annotated[str, Query()] = "free",
+) -> dict[str, bool]:
+    rows = [m.model_dump() for m in payload.messages]
+    return {"saved": saved_state.add_messages(db, current_user.id, _history_kind(agent_mode), rows)}
+
+
+@router.delete("/history")
+def clear_history(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_roles(Role.STUDENT))],
+    agent_mode: Annotated[str, Query()] = "free",
+) -> dict[str, bool]:
+    return {"saved": saved_state.save(db, current_user.id, _history_kind(agent_mode), [])}
 
 
 @router.post("/chat", response_model=StudentAssistantChatResponse)
