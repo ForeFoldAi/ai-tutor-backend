@@ -66,7 +66,8 @@ _VOICE_EXPAND = re.compile(
 _CONFUSION = re.compile(
     r"\b(confused|don'?t\s+understand|not\s+clear|what\s+do\s+you\s+mean|huh|"
     r"no\s+idea|no\s+clue|(?:don'?t|dont)\s+know|not\s+sure|"
-    r"i\s+don'?t\s+get|still\s+confused|too\s+hard)\b",
+    r"i\s+don'?t\s+get|still\s+confused|too\s+hard)\b"
+    r"|\bi\s+(?:can'?t|cannot|can\s+not)\s+(?:say|answer|guess|explain)(?:\s+(?:it|that|this))?\s*(?=[.!,]|$)",
     re.I,
 )
 _AFFIRM = re.compile(

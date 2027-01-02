@@ -34,6 +34,7 @@ from app.services.lesson_scene_verify import scene_problems
 from app.services.lesson_scene_verify import verify_plan
 from app.services.lesson_board import fit_boards, missing as boards_missing, write_boards
 from app.services.lesson_worked import WORKED_PASS, add_worked, fit_worked, needs_worked
+from app.services.lesson_parts import chapter_parts, divide, find_part
 from app.services.lesson_clarity import CLARITY_PASS, clarify_plan, clarity_failed
 from app.services.open_ask import grade_open_ask, is_open_ask
 from app.services.topic_lesson_interactive import drop_unmatched_interactives
@@ -62,7 +63,7 @@ _ORDINALS = {
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "last": -1,
 }
 _NUM_RE = re.compile(
-    r"\b(?:topic|lesson|section|part)\s*(?:no\.?|number)?\s*(\d{1,2}|" + "|".join(_ORDINALS) + r")\b"
+    r"\b(?:topics?|lesson|section|part)\s*(?:no\.?|number)?\s*(\d{1,2}|" + "|".join(_ORDINALS) + r")\b"
     r"|\b(\d{1,2})(?:st|nd|rd|th)?\s+topic\b"
     r"|\b(" + "|".join(_ORDINALS) + r")\s+topic\b",
     re.I,
@@ -220,7 +221,7 @@ def topic_page_range(topics: list[dict], i: int, chunks: list[Any], end_matter_p
     return start, max(stop, start + 1)
 
 
-def topic_text(chunks: list[Any], start: int, stop: int, *, last_topic: bool) -> tuple[str, list[int]]:
+def topic_text(chunks: list[Any], start: int, stop: int, *, last_topic: bool, cap: int = _MAX_TOPIC_CHARS) -> tuple[str, list[int]]:
     """Text of pages [start, stop) in book order; the last topic stops at the exercises."""
     parts: list[str] = []
     pages: list[int] = []
@@ -242,7 +243,7 @@ def topic_text(chunks: list[Any], start: int, stop: int, *, last_topic: bool) ->
         parts.append(f"[page {p}]\n{text}")
         pages.append(p)
     joined = "\n\n".join(parts)
-    return joined[:_MAX_TOPIC_CHARS], pages
+    return joined[:cap], pages
 
 
 def chapter_text(chunks: list[Any]) -> str:
@@ -285,7 +286,7 @@ def locate_topics(titles: list[str], full: str) -> list[int | None]:
     return out
 
 
-def topic_slice(full: str, spans: list[int | None], i: int) -> tuple[str, list[int]] | None:
+def topic_slice(full: str, spans: list[int | None], i: int, cap: int = _MAX_TOPIC_CHARS) -> tuple[str, list[int]] | None:
     """Text from topic i's heading to the next found heading (the last one stops at the exercises)."""
     start = spans[i]
     if start is None:
@@ -304,7 +305,7 @@ def topic_slice(full: str, spans: list[int | None], i: int) -> tuple[str, list[i
     pages = sorted({page0, *(int(p) for p in re.findall(r"\[page (\d+)\]", text))})
     if not text.startswith("[page"):
         text = f"[page {page0}]\n{text}"
-    return text[:_MAX_TOPIC_CHARS], pages
+    return text[:cap], pages
 
 
 _FIG_RE = re.compile(r"\bFig(?:ure)?\.?\s*(\d+\.\d+)", re.I)
@@ -370,7 +371,7 @@ def figure_owners(slices: list[str]) -> dict[str, set[int]]:
     return owners
 
 
-def rehome_figure_captions(slices: list[str], i: int, owners: dict[str, set[int]]) -> str:
+def rehome_figure_captions(slices: list[str], i: int, owners: dict[str, set[int]], cap: int = _MAX_TOPIC_CHARS) -> str:
     """Topic ``i``'s text with captions of figures owned by another topic taken out and the
     captions of its own figures (printed inside another topic's text) put in, after the marker
     of the page they are printed on, so the planner and the page lookup see them."""
@@ -392,7 +393,7 @@ def rehome_figure_captions(slices: list[str], i: int, owners: dict[str, set[int]
             inserts.setdefault(at, []).append(m.group(0).strip())
     for at in sorted(inserts, reverse=True):
         text = text[:at] + "".join(f"{c}  " for c in inserts[at]) + text[at:]
-    return text[:_MAX_TOPIC_CHARS]
+    return text[:cap]
 
 
 def figure_page_of(slices: list[str], num: str) -> int | None:
@@ -1496,6 +1497,13 @@ def _worked_failed(notes: list[str]) -> bool:
     return any(n.startswith("worked pass failed") for n in notes)
 
 
+def _plan_prompt(class_level: str, subject_name: str, chapter_name: str, topic_title: str) -> tuple[str, str]:
+    return _SYSTEM.format(level=_level(class_level)), (
+        f"SUBJECT: {subject_name}\nCLASS: {class_level}\nCHAPTER: {chapter_name}\n"
+        f"TOPIC: {topic_title}\n\nTOPIC TEXT:\n"
+    )
+
+
 def plan_topic(
     source: str,
     *,
@@ -1562,11 +1570,7 @@ def plan_topic(
             if ok:
                 _save(key, {"plan": plan, "warnings": warnings, "topic": topic_title, "polished": True})
             return plan, warnings
-        system = _SYSTEM.format(level=_level(class_level))
-        head = (
-            f"SUBJECT: {subject_name}\nCLASS: {class_level}\nCHAPTER: {chapter_name}\n"
-            f"TOPIC: {topic_title}\n\nTOPIC TEXT:\n"
-        )
+        system, head = _plan_prompt(class_level, subject_name, chapter_name, topic_title)
         # Long topics are cut to fit the provider's input limit (else HTTP 413 on every key).
         # Grounding checks below still use the full text.
         prompt_source = fit_plan_source(source, system + head)
@@ -1799,19 +1803,181 @@ def _finish_later(key: str, run, tries: int = 5, gap: float = 90.0) -> None:
 
 
 def _topic_source(
-    topics: list[dict], titles: list[str], i: int, chunks: list[Any], outline: dict | None
+    topics: list[dict], titles: list[str], i: int, chunks: list[Any], outline: dict | None, cap: int = _MAX_TOPIC_CHARS
 ) -> tuple[str, list[int]] | None:
     """The topic's own text: from its heading to the next topic's heading; when the heading is
     not in the text, from its page to the next topic's page."""
     if not chunks:
         return None
     full = chapter_text(chunks)
-    cut = topic_slice(full, locate_topics(titles, full), i)
+    cut = topic_slice(full, locate_topics(titles, full), i, cap)
     if cut is None and all(t.get("page") is not None for t in topics):
         end_matter = (outline or {}).get("end_matter_page")
         start, stop = topic_page_range(topics, i, chunks, end_matter)
-        cut = topic_text(chunks, start, stop, last_topic=i == len(topics) - 1)
+        cut = topic_text(chunks, start, stop, last_topic=i == len(topics) - 1, cap=cap)
     return cut
+
+
+_MIN_EXTRA_CHARS = 2500  # a shorter rest is the closing exercises, not teaching text
+_MAX_EXTRAS = 3
+_PARTS_WAIT_SEC = 6.0
+_parts_tried: dict[str, float] = {}
+_extras_turn = threading.Lock()  # one add-on lesson at a time: live chat shares the AI's limits
+
+
+def left_out_texts(source: str, full: str, class_level: str, subject_name: str, chapter_name: str, title: str) -> list[str]:
+    """What the lesson could not be written from: a long topic is cut to the AI's input limit, and
+    "Square Numbers" lost all of Square Roots that way. Returned in pieces that each fit."""
+    system, head = _plan_prompt(class_level, subject_name, chapter_name, title)
+    used = fit_plan_source(source, system + head).rstrip()
+    at = full.find(used[-80:]) if len(used) > 200 else -1
+    if at < 0:
+        return []
+    rest = full[at + 80 :].strip()
+    out: list[str] = []
+    while len(rest) >= _MIN_EXTRA_CHARS and len(out) < _MAX_EXTRAS:
+        piece = fit_plan_source(rest, system + head + " (continued 9)")
+        if not piece:
+            break
+        out.append(piece)
+        rest = rest[len(piece) :].strip()
+    return out
+
+
+def merge_plans(base: dict, extras: list[dict]) -> dict:
+    """One lesson out of a topic's lesson and its add-ons, in book order."""
+    plan = {**base, "steps": list(base.get("steps") or [])}
+    have = {(s.get("title") or "").strip().lower() for s in plan["steps"]}
+    for n, x in enumerate(extras, 1):
+        offset = len(plan["steps"])
+        tag = lambda ids, n=n: [f"x{n}{i}" for i in ids or []]  # noqa: E731 - "c1" is in every plan
+        new = [s for s in x.get("steps") or [] if (s.get("title") or "").strip().lower() not in have]
+        have |= {(s.get("title") or "").strip().lower() for s in new}
+        plan["steps"] += [{**s, **({"checklist_ids": tag(s["checklist_ids"])} if s.get("checklist_ids") else {}),
+                           **({"goal_id": f"x{n}{s['goal_id']}"} if s.get("goal_id") else {})} for s in new]
+        known = {(t.get("term") or "").lower() for t in plan.get("hard_terms") or []}
+        plan["hard_terms"] = [*(plan.get("hard_terms") or []), *(
+            {**t, "first_step": offset + int(t["first_step"]) if str(t.get("first_step", "")).isdigit() else offset}
+            for t in x.get("hard_terms") or [] if (t.get("term") or "").lower() not in known)]
+        plan["content_checklist"] = [*(plan.get("content_checklist") or []), *({**c, "id": f"x{n}{c.get('id')}"} for c in x.get("content_checklist") or [])]
+        plan["goals"] = [*(plan.get("goals") or []), *({**g, "id": f"x{n}{g.get('id')}", "checklist_ids": tag(g.get("checklist_ids"))} for g in x.get("goals") or [])]
+        plan["summary"] = [*(plan.get("summary") or []), *(x.get("summary") or [])[:3]]
+        plan["exam_questions"] = [*(plan.get("exam_questions") or []), *({**q, **({"checklist_ids": tag(q["checklist_ids"])} if q.get("checklist_ids") else {})} for q in x.get("exam_questions") or [])]
+        back = plan.get("explain_back") or {}
+        plan["explain_back"] = {**back, "points": [*(back.get("points") or []), *((x.get("explain_back") or {}).get("points") or [])[:2]][:7]}
+    return plan
+
+
+def _whole_topic(
+    plan: dict, source: str, figures: dict, pages: list[int], *, topics: list[dict], titles: list[str], i: int, chunks: list[Any],
+    outline: dict | None, cid: str, chapter_name: str, subject_name: str, class_level: str, build_now: bool = False,
+) -> tuple[dict, dict, list[int]]:
+    """The plan with the add-on lessons that are ready, divided into parts. An add-on not written yet is
+    written in the background for the next opening, so nobody waits for it. Never fails the lesson."""
+    try:
+        cap = 10**7
+        slices = [(_topic_source(topics, titles, j, chunks, outline, cap) or ("", []))[0] for j in range(len(titles))]
+        owners = figure_owners(slices)
+        full = rehome_figure_captions(slices, i, owners, cap)
+        texts = left_out_texts(source, full, class_level, subject_name, chapter_name, titles[i])
+        segments, sources, extras = [len(plan["steps"])], [source], []
+        for n, text in enumerate(texts, 1):
+            own = sorted({int(p) for p in re.findall(r"\[page (\d+)\]", text)})
+            # The page the text starts on is marked before it.
+            before = re.findall(r"\[page (\d+)\]", full[: max(0, full.find(text[:80]))])
+            own = sorted({*own, *([int(before[-1])] if before else [])})
+            figs = {k: v for k, v in topic_figures([cid], own).items() if i in owners.get(re.sub(r"\(\d+\)$", "", k), {i})}
+            name = f"{titles[i]} (continued {n})"
+            key = _plan_key(cid, name, text)
+            scope = dict(upload_id=cid, topic_title=name, class_level=class_level, subject_name=subject_name)
+
+            def write(text=text, figs=figs, scope=scope) -> None:
+                got, _ = plan_topic(text, chapter_name=chapter_name, figure_keys=set(figs), **scope)
+                if got:
+                    with_boards(clear_plan(got, text, **scope), text, **scope)
+
+            hit = _load(key) or {}
+            if not (hit.get("plan") and hit.get("clarity_pass") == CLARITY_PASS):
+                if build_now:
+                    write()
+                    hit = _load(key) or {}
+                else:
+                    _write_extra_later(key, write)
+            # In order: a later piece is not taught before one that is still missing.
+            if not hit.get("plan") or hit.get("clarity_pass") != CLARITY_PASS:
+                break
+            x = drop_unmatched_interactives(fit_boards(fit_worked(fit_step_figures(hit["plan"], figs), subject_name)), titles[i], class_level, subject_name)
+            extras.append(x)
+            figures = {**figs, **figures}
+            pages = sorted({*pages, *own})
+            sources.append(text)
+        for n, x in enumerate(extras, 1):
+            before_n = len(plan["steps"])
+            plan = merge_plans(plan, [x]) if n == 1 else merge_plans(plan, [{**x}])
+            segments.append(len(plan["steps"]) - before_n)
+        plan = _with_parts(plan, segments, sources, full, topics[i], titles[i], cid, wait=None if build_now else _PARTS_WAIT_SEC)
+    except Exception as exc:  # noqa: BLE001 - the plain lesson still teaches
+        logger.warning("[LESSON] %r parts skipped: %s", titles[i], exc)
+    return plan, figures, pages
+
+
+def _write_extra_later(key: str, write) -> None:
+    """Write one add-on lesson in the background; the next opening of the topic includes it."""
+    from app.services.llm_client import seconds_until_available
+
+    if seconds_until_available("topic_lesson") > 0:
+        return
+    with _locks_guard:
+        if f"extra:{key}" in _finishing:
+            return
+        _finishing.add(f"extra:{key}")
+
+    def work() -> None:
+        try:
+            with _extras_turn:
+                write()
+        except Exception as exc:  # noqa: BLE001 - the next opening tries again
+            logger.warning("[LESSON] add-on lesson not written: %s", exc)
+        finally:
+            with _locks_guard:
+                _finishing.discard(f"extra:{key}")
+
+    threading.Thread(target=work, name="lesson-extra", daemon=True).start()
+
+
+def _with_parts(plan: dict, segments: list[int], sources: list[str], full: str, topic: dict, title: str, cid: str, wait: float | None) -> dict:
+    subs = [s for s in topic.get("subtopics") or [] if s.get("key") and s.get("title")]
+    sections: list[tuple[str, str, str]] = []
+    spans = [(s, at) for s, at in zip(subs, locate_topics([s["title"] for s in subs], full)) if at is not None] if len(subs) >= 2 else []
+    if len(spans) >= 2:
+        tkey = str(topic.get("key") or "")
+        if spans[0][1] >= 600:
+            sections.append((f"{tkey}::getting started", "Getting started", full[: spans[0][1]]))
+        ends = [at for _, at in spans[1:]] + [len(full)]
+        sections += [(s["key"], s["title"], full[at:end]) for (s, at), end in zip(spans, ends)]
+    args = dict(upload_id=cid, topic_key=str(topic.get("key") or ""), topic_title=title, segments=segments, sources=sources, sections=sections)
+    done = divide(plan, **args)
+    if done.get("parts") and (sections or "hook_setup" in done or wait is not None):
+        return done
+    if wait is not None:  # refused a moment ago: do not make every student wait for another try
+        tried = _parts_tried.get(f"{cid}:{title}", 0.0)
+        if time.monotonic() - tried < 600:
+            return done
+        _parts_tried[f"{cid}:{title}"] = time.monotonic()
+    box: list[dict] = []
+
+    def work() -> None:
+        try:
+            from app.services.llm_client import complete_sync
+
+            box.append(divide(plan, **args, complete=complete_sync))
+        except Exception as exc:  # noqa: BLE001 - the steps are listed without parts this time
+            logger.warning("[LESSON] %r not divided into parts: %s", title, exc)
+
+    thread = threading.Thread(target=work, name="lesson-parts", daemon=True)
+    thread.start()
+    thread.join(wait)
+    return box[0] if box else done
 
 
 def build_topic_lesson(
@@ -1825,6 +1991,7 @@ def build_topic_lesson(
     topic_index: int | None = None,
     current_index: int | None = None,
     complete=None,
+    extras_now: bool = False,
     resolve_only: bool = False,
     match_content: bool = False,
 ) -> dict | None:
@@ -1848,6 +2015,9 @@ def build_topic_lesson(
     titles = [str(t["title"]) for t in topics]
     if topic_index is None:
         topic_index = resolve_topic_index(topic_ref, titles, current_index)
+    start_step: int | None = None
+    if topic_index is None and (part := find_part(str(cid), topic_ref, [str(t.get("key") or "") for t in topics])):
+        topic_index, start_step = part  # "teach me square roots": one part of a topic
     outline: dict | None = None
     chunks: list[Any] = []
     if topic_index is None and match_content and topic_ref.strip():
@@ -1862,6 +2032,7 @@ def build_topic_lesson(
             "topic_title": titles[topic_index],
             "total_topics": len(titles),
             "next_topic_title": titles[topic_index + 1] if topic_index + 1 < len(titles) else "",
+            **({"start_step": start_step} if start_step is not None else {}),
         }
     if not chunks:
         outline, chunks = chapter_outline_and_chunks(**kw)
@@ -1913,6 +2084,11 @@ def build_topic_lesson(
         )
     plan = fit_boards(fit_worked(fit_step_figures(plan, figures), subject_name))
     plan = drop_unmatched_interactives(plan, titles[topic_index], class_level, subject_name)
+    if complete is None:
+        plan, figures, pages = _whole_topic(
+            plan, source, figures, pages, topics=topics, titles=titles, i=topic_index, chunks=chunks, outline=outline,
+            cid=str(cid), chapter_name=chapter_name, subject_name=subject_name, class_level=class_level, build_now=extras_now,
+        )
     return {
         "topic_index": topic_index,
         "topic_title": titles[topic_index],
@@ -1959,8 +2135,14 @@ def mark_topic_complete(
     chapter_id: int,
     chapter_name: str,
     topic_index: int,
+    parts: list[dict] | None = None,
+    finished: bool = True,
 ) -> bool:
-    """Count a topic as covered once its lesson was finished (all steps, explain-back, test)."""
+    """Count a topic as covered once its lesson was finished (all steps, explain-back, test).
+
+    ``parts`` ({"key", "weak"}): the parts the student went through. With them only those are
+    counted, and one whose questions were missed is kept as "needs practice". ``finished`` False:
+    a part ended, the topic goes on."""
     from app.modules.student_learning.service import ensure_scope_or_reset
     from app.modules.student_learning.topic_progress import list_chapter_topics, mark_topic_keys_covered
 
@@ -1970,12 +2152,20 @@ def mark_topic_complete(
     if not 0 <= topic_index < len(topics):
         return False
     t = topics[topic_index]
-    keys = [k for k in [t.get("key"), *[s.get("key") for s in t.get("subtopics") or []]] if k]
+    subs = [s.get("key") for s in t.get("subtopics") or [] if s.get("key")]
+    weak: dict[str, bool] = {}
+    if parts is not None:
+        allowed = {*subs, *(p["key"] for p in (chapter_parts(str(chapter_id)).get(t.get("key")) or {}).get("parts") or [])}
+        weak = {p["key"]: bool(p.get("weak")) for p in parts if p.get("key") in allowed}
+        keys = [*weak, *([t["key"]] if finished and t.get("key") else [])]
+    else:
+        keys = [k for k in [t.get("key") if finished else None, *(subs if finished else [])] if k]
     mark_topic_keys_covered(
         db,
         user_id=user.id,
         chapter_id=chapter_id,
         keys=keys,
+        weak=weak,
         topics=topics,
         subject_name=subject_name,
         chapter_name=chapter_name,

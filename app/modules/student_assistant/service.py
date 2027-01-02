@@ -1140,7 +1140,7 @@ def _prepare_turn(
             ]
         web_block = "\n\n".join(blocks)
         if web_block and voice_mode:
-            web_block += "\nThis answer is spoken: don't read out citation numbers or links — name the source once if useful."
+            web_block += "\nThis answer is spoken: don't mention result numbers, site names, or links."
     web_toggle_hint = ""
     if show_web_toggle_hint and not force_web and not voice_mode and not image_block and not sources and not web_images:
         from app.services.web_search import WEB_SEARCH_TOGGLE_HINT

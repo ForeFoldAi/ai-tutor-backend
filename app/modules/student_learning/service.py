@@ -306,6 +306,22 @@ def end_session(db: Session, user: User, session_id: int) -> SessionEndResponse:
     )
 
 
+def _with_lesson_parts(views: list[dict], chapter_id: int, covered: set[str]) -> list[dict]:
+    """Topics the textbook lists no sub-topics for show the parts of their lesson instead."""
+    from app.services.lesson_parts import chapter_parts
+
+    saved = chapter_parts(str(chapter_id))
+    out = []
+    for v in views:
+        parts = (saved.get(v.get("key") or "") or {}).get("parts") or []
+        if parts and not v.get("subtopics"):
+            subs = [{"key": p["key"], "title": p["title"], "done": bool(v.get("done")) or p["key"] in covered} for p in parts]
+            pct = 100 if v.get("done") else round(100 * sum(s["done"] for s in subs) / (len(subs) + 1))
+            v = {**v, "subtopics": subs, "progress_pct": max(int(v.get("progress_pct") or 0), pct)}
+        out.append(v)
+    return out
+
+
 def get_chapter_topics(db: Session, user: User, chapter_id: int) -> "ChapterTopicsResponse":
     """Topic checklist for one chapter: every topic + subtopic with done flags and %."""
     from app.modules.student_learning.schemas import ChapterTopicsResponse
@@ -329,6 +345,8 @@ def get_chapter_topics(db: Session, user: User, chapter_id: int) -> "ChapterTopi
         board=meta.get("board") or "",
         class_level=meta.get("class_level") or "",
     )
+    covered = set(snap.get("covered_keys") or [])
+    views = _with_lesson_parts(snap.get("topics") or [], chapter_id, covered)
     status_v = snap.get("status") or "not_started"
     if status_v not in ("not_started", "in_progress", "completed"):
         status_v = "in_progress"
@@ -357,12 +375,13 @@ def get_chapter_topics(db: Session, user: User, chapter_id: int) -> "ChapterTopi
                         "key": str(x.get("key") or ""),
                         "title": str(x.get("title") or ""),
                         "done": bool(x.get("done")),
+                        "needs_practice": f"weak:{x.get('key')}" in covered,
                         "current": bool(x.get("current")),
                     }
                     for x in (v.get("subtopics") or [])
                 ],
             }
-            for v in snap.get("topics") or []
+            for v in views
         ],
     )
 

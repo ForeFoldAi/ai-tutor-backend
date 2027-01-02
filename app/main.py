@@ -836,6 +836,11 @@ async def topic_lesson_progress(
     return lesson_progress.snapshot(req.chapter_ids[0], req.topic_index)
 
 
+class TopicLessonPartDone(BaseModel):
+    key: str
+    weak: bool = False
+
+
 class TopicLessonCompleteRequest(BaseModel):
     board: str
     class_level: str
@@ -844,6 +849,10 @@ class TopicLessonCompleteRequest(BaseModel):
     chapter: str | None = None
     chapter_names: list[str] | None = None
     topic_index: int
+    # Parts of the lesson gone through: {"key", "weak"}. Older clients send none.
+    parts: list[TopicLessonPartDone] | None = None
+    # False: a part ended and the topic goes on.
+    finished: bool = True
 
 
 class TopicLessonGradeRequest(BaseModel):
@@ -974,6 +983,8 @@ async def topic_lesson_complete(
                 chapter_id=int(req.chapter_ids[0]),
                 chapter_name=req.chapter or (req.chapter_names[0] if req.chapter_names else ""),
                 topic_index=req.topic_index,
+                parts=[p.model_dump() for p in req.parts[:40]] if req.parts is not None else None,
+                finished=req.finished,
             )
 
     try:

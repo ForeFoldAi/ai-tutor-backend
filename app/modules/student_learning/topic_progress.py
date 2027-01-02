@@ -1109,8 +1109,12 @@ def mark_topic_keys_covered(
     scope_key: str,
     board: str = "",
     class_level: str = "",
+    weak: dict[str, bool] | None = None,
 ) -> StudentChapterProgress:
-    """Add keys to the row, drop keys no longer in the chapter's topic list, recompute %."""
+    """Add keys to the row, drop keys no longer in the chapter's topic list, recompute %.
+
+    Lesson parts the textbook does not list ("topic::part") and "weak:<key>" (needs practice) are kept
+    beside the topic keys. They never count towards the percentage."""
     from datetime import UTC, datetime
 
     row = ensure_progress_row(
@@ -1126,10 +1130,16 @@ def mark_topic_keys_covered(
     )
     valid = all_topic_keys(topics)
     old = list(row.covered_topics or [])
-    covered = [k for k in old if k in valid] if valid else old
+    extra = lambda k: "::" in k or k.startswith("weak:")  # noqa: E731
+    covered = [k for k in old if k in valid or extra(k)] if valid else old
+    for k, is_weak in (weak or {}).items():
+        if (mark := f"weak:{k}") in covered:
+            covered.remove(mark)
+        if is_weak:
+            covered.append(mark)
     # The last key is where the student is now: a topic studied again moves to the end.
     for k in keys:
-        if k in valid:
+        if k in valid or "::" in k:
             if k in covered:
                 covered.remove(k)
             covered.append(k)
@@ -1278,6 +1288,7 @@ def chapter_topic_snapshot(
         "remaining": remaining,
         "all_topics": topics,
         "topics": views,
+        "covered_keys": covered_list,
         "status": (row.status if row else "not_started"),
         "current": current,
         "next": nxt,

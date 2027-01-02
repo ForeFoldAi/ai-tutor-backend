@@ -224,6 +224,7 @@ def test_classify_reply_intent_dont_know_never_confused_with_wrong_answer():
     quiz is pending — never as a wrong guess."""
     assert classify_reply_intent("I don't know", quiz_pending=True) == ReplyIntent.DONT_KNOW
     assert classify_reply_intent("not sure", quiz_pending=True) == ReplyIntent.DONT_KNOW
+    assert classify_reply_intent("i cant say that", quiz_pending=True) == ReplyIntent.DONT_KNOW
     assert classify_reply_intent("I don't know", quiz_pending=False) == ReplyIntent.DONT_KNOW
 
 
